@@ -2,7 +2,49 @@
 
 ## [Unreleased]
 
+### Added
+- `review_matchup`: a matchup week after the fact. It rebuilds the week from the lineup ESPN
+  has on record for each day and every player's box-score line for that day, and sets it
+  beside what the per-game numbers expected for the same lineup: per category (actual and
+  expected result, and for counting categories the miss split into games missed and output
+  in the games played), per team (games scheduled / played / missed, and ESPN's own score
+  with any difference from the box-score sums listed as `unreconciled`) and per player
+  (slots by day, actual and expected totals, games played on the bench that did not count).
+  Answers "why was the projection off" with data instead of estimates.
+
+### Changed
+- The default `basis` of `analyze_matchup`, `simulate_roster_move`, `optimize_lineup` and
+  `rank_streamers` is now `blend` instead of `projections`. ESPN's rest-of-season projections
+  alone ran 10-13% above what the same players had actually averaged (the starters on both
+  sides of a 2026-11 matchup). Pass `basis="projections"` for the old behaviour.
+- `blend` weights season actuals by sample size: half the line once a player has 10 games,
+  `games / 20` before that. It used to be a plain mean, which let one short game drag a
+  returning player's line halfway to nothing. Players with 10+ games are unchanged.
+
 ### Fixed
+- `get_transactions` only returned the current day's moves: ESPN's `mTransactions2` answers
+  for one scoring period per request (seen live 2026-11-29: an opponent's drop made the day
+  before was missing until that day was asked for). Without `scoring_period` it now requests
+  each of the last `days` days (default 14, up to 60) through the day moves made now take
+  effect, merges them, and reports the range in `periodsSearched`. One failed day no longer
+  loses the rest.
+- The matchup tools read ESPN's end-of-day score (`cumulativeScore`), which takes a day's games
+  only once that scoring period is final, while counting a game as "played" from tip-off. From
+  the first tip of the day until ESPN closed it, that day's games were in neither the current
+  score nor the remaining games: on 2026-11-29 at 21:40 CT `get_my_current_matchup` showed a
+  1-7 score with every game of the day missing (8 player-games on one side, 5 on the other)
+  and `analyze_matchup` projected from it with 0 games remaining. `get_matchups`,
+  `get_my_current_matchup` and `analyze_matchup` (and the tools built on it) now request
+  `mMatchupScore` and use ESPN's live totals (`cumulativeScoreLive`) when present. Each side
+  carries `scoreSource` ("live" / "final") and the matchup a `scoreNote`. When only the
+  end-of-day score is available, every game on ESPN's current scoring day is projected,
+  started or not, and the note says how many games that is per side.
+- Under a weekly lineup lock, a player dropped mid-week who is still locked into a starting
+  slot keeps scoring for that team until the matchup period ends, but he was removed from the
+  roster as a stale entry, so that team was projected a starter short. He is now kept, flagged
+  `droppedStillInLineup` on the entry, the roster and `opponentPlayers`, and named in
+  `strategyNotes`. Dropped bench/IR players, daily-lock leagues and next week's rosters are
+  unchanged (still removed, still listed in `staleEntriesRemoved`).
 - Turnovers were projected, and counted in the current and projected records, as won by the
   team with MORE turnovers. `analyze_matchup`, `simulate_roster_move` and `optimize_lineup`
   now treat turnovers (and any category the league marks `isReverseItem`) as lower-wins:

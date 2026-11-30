@@ -82,8 +82,9 @@ async def test_bases_that_disagree_are_flagged(monkeypatch):
     monkeypatch.setenv("MY_TIMEZONE", "UTC")
     client = ESPNFantasyBasketballClient(league_id=LEAGUE, year=YEAR)
     settings, matchup, schedules = _weekly_fixture("INDIVIDUAL_GAME", CURRENT_PERIOD)
-    # projections: our two active players score 10/game, theirs 5 -> win by 20 (close: the
-    # points margin is 20). season: ours average 2, theirs 9 -> loss by 28 (near).
+    # blend (the default; 5 games played gives season a quarter of the weight): ours
+    # 10*.75 + 2*.25 = 8/game, theirs 5*.75 + 9*.25 = 6 -> win by 8 (close: the points
+    # margin is 20). season: ours average 2, theirs 9 -> loss by 28 (near).
     stats = {
         "projections": [_stats(pid, "projections", points=10.0) for pid in (101, 102, 103)]
         + [_stats(pid, "projections", points=5.0) for pid in (201, 202)],
@@ -97,11 +98,11 @@ async def test_bases_that_disagree_are_flagged(monkeypatch):
     assert points.alternateProjectedLead == pytest.approx((2 * 2 * 2) - (9 * 2 * 2))
     assert analysis.alternateBasis == "season" and analysis.alternateProjectedRecord == "0-1-0"
     assert analysis.basisDisagreements == [
-        "points: projections says win (close, lead +20); season says loss (near, lead -28)"
+        "points: blend says win (close, lead +8); season says loss (near, lead -28)"
     ]
     assert analysis.strategyNotes[-1] == (
         "The season basis gives a different result in 1 category (0-1-0 on season vs 1-0-0 "
-        "on projections): points. Treat those calls as uncertain (see basisDisagreements)"
+        "on blend): points. Treat those calls as uncertain (see basisDisagreements)"
     )
 
     # the other way round: season as the basis compares against projections

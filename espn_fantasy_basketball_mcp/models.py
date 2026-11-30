@@ -329,6 +329,8 @@ class OpponentPlayerSummary(BaseModel):
     gamesInProjection: float = 0.0  # games the projection counted (0 for a locked-out bench)
     countsInProjection: bool = True
     availabilityNote: str | None = None
+    # True when the opponent has dropped him but he is still locked into this week's lineup
+    droppedStillInLineup: bool | None = None
     injuryStatus: str | None = None
     injuryDetails: str | None = None
     projectedPerGame: dict[str, float] | None = None  # scoring categories (+ made/attempted)
@@ -353,10 +355,13 @@ class MatchupAnalysis(BaseModel):
     # Which per-game numbers built the projection, for BOTH teams: projections (default),
     # season, last_7, last_15, last_30 or blend. basisNotes lists players who had no line on
     # that basis and fell back to projections. rosterSource says where the rosters came from.
-    basis: str = "projections"
+    basis: str = "blend"
     basisDescription: str | None = None
     basisNotes: list[str] = []
     rosterSource: str | None = None
+    # "live" or "final" (see MatchupTeam.scoreSource), and what that means for today's games
+    scoreSource: str | None = None
+    scoreNote: str | None = None
     # The league's lineup lock rule, which the lineup warnings are written for
     lineupLockRule: str | None = None
     lineupLockDescription: str | None = None
@@ -700,6 +705,10 @@ class RosterEntry(BaseModel):
     injuryStatus: str | None = None
     todaysGame: TodaysGame | None = None  # Today's game info if player has a game
     lineupLocked: bool | None = None  # This slot is locked for the roster's scoring period
+    # True for a player this team has dropped (onTeamId is no longer this team) who is still
+    # in a locked starting slot of this week's lineup: under a weekly lock he keeps scoring
+    # for this team until the matchup period ends. Absent for everyone else.
+    droppedStillInLineup: bool | None = None
 
 
 class PendingAdd(BaseModel):
@@ -745,6 +754,9 @@ class Roster(BaseModel):
     # another team or the free-agent pool (a dropped player whose lineup slot was locked). They
     # are removed from `entries` so projections never count them.
     staleEntriesRemoved: list[str] | None = None
+    # Dropped players kept on the roster because they are locked into a starting slot for the
+    # rest of this matchup period (weekly lock); each entry also has droppedStillInLineup
+    droppedStillInLineup: list[str] | None = None
 
 
 class MatchupTeam(BaseModel):
@@ -758,6 +770,10 @@ class MatchupTeam(BaseModel):
     # analyze_matchup; the tools leave it out of their output because categoryScores,
     # componentStats and categoryWins/Losses/Ties carry everything in it.
     cumulativeScore: dict[str, Any] | None = None
+    # Where the scores came from: "live" (ESPN's cumulativeScoreLive: games in progress and
+    # games finished today are included) or "final" (cumulativeScore only: a day's games are
+    # added once that scoring period is final, so today's games are NOT in these numbers)
+    scoreSource: str | None = None
     categoryWins: int | None = None  # Categories this side leads in this matchup so far
     categoryLosses: int | None = None
     categoryTies: int | None = None
@@ -774,6 +790,8 @@ class Matchup(BaseModel):
     away: MatchupTeam | None = None
     winner: str | None = None
     playoff: bool | None = None
+    # Present for the matchup in progress: whether the scores include today's games
+    scoreNote: str | None = None
 
 
 class CurrentMatchup(BaseModel):
@@ -782,6 +800,7 @@ class CurrentMatchup(BaseModel):
     matchupId: int
     scoringPeriod: int
     rosterNote: str | None = None  # Where the rosters came from (today's, planned, historical)
+    scoreNote: str | None = None  # Whether the scores include today's games (see Matchup)
     yourTeam: MatchupTeam
     opponentTeam: MatchupTeam
     yourRoster: Roster
@@ -1080,3 +1099,73 @@ class Transaction(BaseModel):
     bidAmount: int | None = None
     items: list[TransactionItem] = []
     summary: str  # e.g. "Fifth Team dropped Zed Streamer (free-agent move, 2026-11-01)"
+
+
+class ReviewPlayer(BaseModel):
+    """One player's part in a reviewed matchup: what he did while in a starting slot, next to
+    what his per-game line expected over the games he was scheduled for."""
+
+    playerId: int
+    playerName: str
+    slots: str  # e.g. "UTIL x7" or "BENCH x3, PG x4": lineup slot by day
+    gamesScheduled: int = 0  # his NBA team's games on days he was in a starting slot
+    gamesPlayed: int = 0  # of those, the ones he has a box-score line for
+    gamesMissed: int = 0  # scheduled - played while starting: the games the projection lost
+    actual: dict[str, float] | None = None  # box-score totals that counted for the team
+    expected: dict[str, float] | None = None  # per-game line x gamesScheduled
+    perGame: dict[str, float] | None = None  # the per-game line used (the chosen basis)
+    pointsVsExpected: float | None = None
+    benchGamesPlayed: int | None = None  # games he played while on the bench or IR
+    benchActual: dict[str, float] | None = None  # what those games would have added
+    droppedStillInLineup: bool | None = None
+
+
+class ReviewTeam(BaseModel):
+    teamId: int
+    teamName: str | None = None
+    gamesScheduled: int = 0
+    gamesPlayed: int = 0
+    gamesMissed: int = 0
+    actual: dict[str, float]  # summed from the starters' box scores
+    expected: dict[str, float]
+    scoreReported: dict[str, float] | None = None  # ESPN's matchup score for the same stats
+    scoreSource: str | None = None
+    # scoreReported - actual, only the stats that differ; empty when the box scores add up
+    unreconciled: dict[str, float] | None = None
+    players: list[ReviewPlayer]
+
+
+class ReviewCategory(BaseModel):
+    category: str
+    lowerIsBetter: bool = False
+    yourActual: float | None = None
+    opponentActual: float | None = None
+    yourExpected: float | None = None
+    opponentExpected: float | None = None
+    actualResult: str  # win / loss / tie, from the box scores
+    expectedResult: str
+    asExpected: bool
+    # Counting categories only: actual - expected split into games (per-game line x games
+    # missed) and performance (what was done in the games played vs the per-game line)
+    yourGamesEffect: float | None = None
+    yourPerformanceEffect: float | None = None
+    opponentGamesEffect: float | None = None
+    opponentPerformanceEffect: float | None = None
+
+
+class MatchupReview(BaseModel):
+    """A finished (or in-progress) matchup period, actual against expected."""
+
+    matchupPeriod: int
+    window: list[str]  # [first_day, last_day]
+    daysReviewed: list[str]  # the days with a lineup on record, through ESPN's current day
+    complete: bool  # every day of the window is reviewed and final
+    basis: str
+    basisDescription: str
+    method: str
+    yourTeam: ReviewTeam
+    opponentTeam: ReviewTeam
+    categories: list[ReviewCategory]
+    actualRecord: str  # W-L-T from the box scores
+    expectedRecord: str
+    notes: list[str]

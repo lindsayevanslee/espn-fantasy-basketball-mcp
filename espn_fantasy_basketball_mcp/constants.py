@@ -246,3 +246,13 @@ GAME_LOG_STAT_IDS: dict[str, str] = {
 }
 # How many of a player's most recent games to ask ESPN for (they can reach into last season)
 GAME_LOG_GAMES = 30
+# How many scoring periods (days) back the transaction log looks when no day is named. ESPN
+# answers for one day per request, so this is also the number of requests one call makes.
+TRANSACTION_DAYS = 14
+# The per-game numbers a projection uses unless told otherwise. ESPN's rest-of-season
+# projections alone ran 10-13% above what the same players had actually averaged (starters on
+# both sides of a 2026-11 matchup), so the default mixes them with this season's actuals.
+DEFAULT_BASIS = "blend"
+# Season actuals get half the weight in the blend once a player has this many games; before
+# that their weight is games / (2 x this), so two games back from injury barely move the line.
+BLEND_FULL_SAMPLE_GAMES = 10

@@ -24,10 +24,12 @@ from zoneinfo import ZoneInfo
 
 from .constants import (
     AVAILABILITY_FACTORS,
+    BLEND_FULL_SAMPLE_GAMES,
     CATEGORY_HELP_THRESHOLDS,
     CLOSE_MARGINS,
     CLOSE_PERCENTAGE_FALLBACK,
     CLOSE_PERCENTAGE_MAKES,
+    DEFAULT_BASIS,
     HURTS_RATIO,
     LINEUP_SLOT_NAMES,
     SHOOTING_THRESHOLDS,
@@ -336,11 +338,14 @@ BASIS_DESCRIPTIONS = {
     "last_7": "per-game averages over the last 7 days",
     "last_15": "per-game averages over the last 15 days",
     "last_30": "per-game averages over the last 30 days",
-    "blend": "the mean of ESPN's projections and this season's actual per-game averages",
+    "blend": (
+        "ESPN's projections mixed with this season's actual per-game averages (equal weight "
+        "once a player has 10 games; fewer games give the actuals proportionally less)"
+    ),
 }
 
 
-def projection_method(end_date: str, basis: str = "projections", weekly_lock: bool = False) -> str:
+def projection_method(end_date: str, basis: str = DEFAULT_BASIS, weekly_lock: bool = False) -> str:
     """Spell out how the projections are built, so the reader can weigh them."""
     slots = (
         "Only players in starting slots count: this league locks lineups for the week, so a "
@@ -401,13 +406,24 @@ class MatchupInputs:
     assume_returns: frozenset[int] = frozenset()
 
 
+def blend_season_weight(games_played: int | None) -> float:
+    """How much of the blend is season actuals: half at a full sample, games/20 before it."""
+    played = max(games_played or 0, 0)
+    return min(played, BLEND_FULL_SAMPLE_GAMES) / (2 * BLEND_FULL_SAMPLE_GAMES)
+
+
 def _blend(a: PlayerStats, b: PlayerStats) -> PlayerStats:
-    """Mean of two per-game lines; percentages recomputed from blended made/attempted."""
+    """Projection line ``a`` mixed with season line ``b``; percentages from made/attempted.
+
+    The season line's weight grows with the games behind it (see blend_season_weight): a
+    plain mean let one six-minute game drag a returning player's line halfway to nothing.
+    """
+    weight = blend_season_weight(b.gamesPlayed)
     values: dict[str, Any] = {}
     for name in COUNTING_FIELDS:
         x, y = getattr(a, name, None), getattr(b, name, None)
         if x is not None and y is not None:
-            values[name] = round((x + y) / 2, 2)
+            values[name] = round(x * (1 - weight) + y * weight, 2)
         else:
             values[name] = x if x is not None else y
     for pct, made, att in (
@@ -419,7 +435,11 @@ def _blend(a: PlayerStats, b: PlayerStats) -> PlayerStats:
             values[pct] = round(m / t * 100, 1)
         else:
             x, y = getattr(a, pct, None), getattr(b, pct, None)
-            values[pct] = round((x + y) / 2, 1) if x is not None and y is not None else x or y
+            values[pct] = (
+                round(x * (1 - weight) + y * weight, 1)
+                if x is not None and y is not None
+                else x or y
+            )
     gp = a.gamesPlayed if a.gamesPlayed is not None else b.gamesPlayed
     return PlayerStats(
         playerId=a.playerId, playerName=a.playerName, timeframe="blend", gamesPlayed=gp, **values
@@ -428,16 +448,91 @@ def _blend(a: PlayerStats, b: PlayerStats) -> PlayerStats:
 
 def basis_stats(inputs: MatchupInputs, player_id: int) -> PlayerStats | None:
     """Per-game line for a player on the chosen basis, falling back to projections."""
-    if inputs.basis == "blend":
-        proj = inputs.stats.get("projections", {}).get(player_id)
-        season = inputs.stats.get("season", {}).get(player_id)
+    return line_for(inputs.stats, inputs.basis, player_id)
+
+
+def line_for(
+    stats: dict[str, dict[int, PlayerStats]], basis: str, player_id: int
+) -> PlayerStats | None:
+    """Per-game line for a player on ``basis`` from fetch_stats output (projections fallback)."""
+    if basis == "blend":
+        proj = stats.get("projections", {}).get(player_id)
+        season = stats.get("season", {}).get(player_id)
         if proj and season and (season.gamesPlayed or 0) > 0:
             return _blend(proj, season)
         return proj or season
-    chosen = inputs.stats.get(inputs.basis, {}).get(player_id)
-    if chosen is not None and (inputs.basis == "projections" or _has_numbers(chosen)):
+    chosen = stats.get(basis, {}).get(player_id)
+    if chosen is not None and (basis == "projections" or _has_numbers(chosen)):
         return chosen
-    return inputs.stats.get("projections", {}).get(player_id)
+    return stats.get("projections", {}).get(player_id)
+
+
+def score_source(inputs: MatchupInputs) -> str | None:
+    """ "live" when both sides' scores are ESPN's live totals, "final" when either is the
+    end-of-day score, None when the matchup carries no source (built without the parser)."""
+    sources = {inputs.matchup.yourTeam.scoreSource, inputs.matchup.opponentTeam.scoreSource}
+    if "final" in sources:
+        return "final"
+    return "live" if sources == {"live"} else None
+
+
+def unscored_day(inputs: MatchupInputs) -> date | None:
+    """The first day whose games the matchup score does not hold yet, or None.
+
+    ESPN's end-of-day score takes a day's games only once that scoring period is final, so
+    while the current matchup is being read from it, every game on ESPN's current scoring day
+    is missing from the score whether it has tipped off or not, and has to be projected. The
+    live score has those games, and a past or future matchup has nothing in flight.
+    """
+    status = inputs.settings.status
+    if score_source(inputs) != "final" or inputs.target_period != status.currentMatchupPeriod:
+        return None
+    try:
+        return date.fromisoformat(status.latestScoringPeriodDate or "")
+    except ValueError:
+        return inputs.now.date()
+
+
+def _score_note(inputs: MatchupInputs, dates_by_side: list[dict[int, list[date]]]) -> str | None:
+    """What the current scores include, and how today's games are handled as a result."""
+    if inputs.target_period != inputs.settings.status.currentMatchupPeriod:
+        return None
+    source = score_source(inputs)
+    if source == "live":
+        return (
+            "Current scores are ESPN's live totals: games finished or in progress today are "
+            "included. A game in progress counts at its totals so far and the rest of it is "
+            "not projected, so a side with games in progress is slightly under-projected."
+        )
+    day = unscored_day(inputs)
+    if source != "final" or day is None:
+        return None
+    yours, theirs = (
+        sum(1 for dates in side.values() for d in dates if d == day) for side in dates_by_side
+    )
+    return (
+        "ESPN's live score was not in the response, so current scores are its end-of-day "
+        f"totals, which exclude every game played on {day.isoformat()} (ESPN adds a day once "
+        f"it is final). The {yours} game(s) your roster and {theirs} the opponent's have that "
+        "day are therefore projected from per-game averages, started or not, rather than read "
+        "from the score; the current category record is as of the previous day."
+    )
+
+
+def _locked_drop_notes(inputs: MatchupInputs) -> list[str]:
+    """Name the dropped players who still score this week because their slot is locked."""
+    notes: list[str] = []
+    for label, entries in (
+        ("Your", inputs.your_entries),
+        ("The opponent's", inputs.opponent_entries),
+    ):
+        names = [e.playerPoolEntry.player.fullName for e in entries if e.droppedStillInLineup]
+        if names:
+            notes.append(
+                f"{label} dropped player(s) still locked into this week's lineup and counted "
+                f"in the projection until the matchup period ends: {', '.join(names)}"
+            )
+    return notes
 
 
 def _has_numbers(stats: PlayerStats) -> bool:
@@ -476,7 +571,7 @@ async def gather_inputs(
     client: ESPNFantasyBasketballClient,
     team_id: int,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
 ) -> MatchupInputs:
     """Fetch everything the projection needs. Raises ValueError for a bad basis or no matchup."""
     if basis not in BASES:
@@ -853,12 +948,14 @@ def compute_analysis(inputs: MatchupInputs) -> MatchupAnalysis:
 
     # Games left and expected games, per player, for both sides
     today = inputs.now.date()
+    unscored_from = unscored_day(inputs)
     your_dates = remaining_game_dates_by_player(
-        inputs.your_schedule, inputs.now, inputs.matchup_end
+        inputs.your_schedule, inputs.now, inputs.matchup_end, unscored_from
     )
     opp_dates = remaining_game_dates_by_player(
-        inputs.opponent_schedule, inputs.now, inputs.matchup_end
+        inputs.opponent_schedule, inputs.now, inputs.matchup_end, unscored_from
     )
+    score_note = _score_note(inputs, [your_dates, opp_dates])
     your_games = {
         e.playerId: expected_games_for(
             e,
@@ -1353,6 +1450,7 @@ def compute_analysis(inputs: MatchupInputs) -> MatchupAnalysis:
                 gamesInProjection=round(og.counted, 1),
                 countsInProjection=og.slot_scores,
                 availabilityNote=og.note,
+                droppedStillInLineup=entry.droppedStillInLineup,
                 injuryStatus=entry.injuryStatus or player.injuryStatus,
                 injuryDetails=player.injuryDetails,
                 projectedPerGame=_per_game_map(proj_map.get(entry.playerId), line_fields),
@@ -1447,6 +1545,8 @@ def compute_analysis(inputs: MatchupInputs) -> MatchupAnalysis:
         basisDescription=BASIS_DESCRIPTIONS.get(inputs.basis, inputs.basis),
         basisNotes=basis_notes,
         rosterSource=inputs.roster_source,
+        scoreSource=score_source(inputs),
+        scoreNote=score_note,
         lineupLockRule=lock_rule,
         lineupLockDescription=inputs.settings.rosterSettings.lineupLocktimeDescription,
         categoryProjections=category_projections,
@@ -1471,7 +1571,7 @@ def compute_analysis(inputs: MatchupInputs) -> MatchupAnalysis:
         projectedCategoryWins=pw,
         projectedCategoryLosses=pl,
         outcomeRange=outcome_range,
-        strategyNotes=notes,
+        strategyNotes=notes + _locked_drop_notes(inputs) + ([score_note] if score_note else []),
         lineupWarnings=lineup_warnings,
     )
 
@@ -1480,7 +1580,7 @@ async def analyze_matchup(
     client: ESPNFantasyBasketballClient,
     team_id: int,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
 ) -> MatchupAnalysis:
     """Analyze a matchup: category projections, close categories, start/sit priorities.
 
@@ -1827,7 +1927,7 @@ async def simulate_roster_move(
     drop_ids: list[int],
     add_ids: list[int],
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
     start_ids: list[int] | None = None,
     sit_ids: list[int] | None = None,
     absent_ids: list[int] | None = None,
@@ -2253,7 +2353,7 @@ async def rank_streamers(
     drop_id: int | None = None,
     candidate_ids: list[int] | None = None,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
     pool_size: int = 25,
     top: int = 10,
 ) -> StreamerRanking:
@@ -2493,7 +2593,7 @@ async def optimize_lineup(
     client: ESPNFantasyBasketballClient,
     team_id: int,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
     top: int = 3,
 ) -> LineupOptimization:
     """Evaluate every valid starting lineup with the matchup projection and rank them.
@@ -2603,7 +2703,9 @@ async def optimize_lineup(
 
     # Playable games per movable player (slot-independent): the search only needs who plays
     today = inputs.now.date()
-    dates = remaining_game_dates_by_player(inputs.your_schedule, inputs.now, inputs.matchup_end)
+    dates = remaining_game_dates_by_player(
+        inputs.your_schedule, inputs.now, inputs.matchup_end, unscored_day(inputs)
+    )
     playable = {
         e.playerId: expected_games_for(
             replace_slot(e, 0),

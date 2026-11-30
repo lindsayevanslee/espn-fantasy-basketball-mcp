@@ -78,7 +78,8 @@ def _by_name(items, name):
 @pytest.mark.asyncio
 async def test_unstarted_matchup_returns_projections(client):
     """Default analyze_matchup targets the next period (3), whose cumulativeScore is null."""
-    analysis = await client.analyze_matchup(MY_TEAM)
+    assert (await client.analyze_matchup(MY_TEAM)).basis == "blend", "the default basis"
+    analysis = await client.analyze_matchup(MY_TEAM, basis="projections")
 
     assert analysis.opponentTeamId == 12
     assert (analysis.yourTeamAbbrev, analysis.opponentTeamAbbrev) == ("SA", "WW")
@@ -729,7 +730,7 @@ def test_ft_pct_is_null_exactly_when_no_attempts(averages, totals, expected_ft):
 # --------------------------------------------------------------------------- basis, near band, notes
 @pytest.mark.asyncio
 async def test_basis_applies_to_both_teams(client):
-    proj = await client.analyze_matchup(MY_TEAM, 3)
+    proj = await client.analyze_matchup(MY_TEAM, 3, basis="projections")
     season = await client.analyze_matchup(MY_TEAM, 3, basis="season")
     blend = await client.analyze_matchup(MY_TEAM, 3, basis="blend")
     assert (proj.basis, season.basis, blend.basis) == ("projections", "season", "blend")
@@ -750,7 +751,7 @@ async def test_basis_applies_to_both_teams(client):
 
 @pytest.mark.asyncio
 async def test_recommendations_cover_the_roster_with_side_by_side_lines(client):
-    analysis = await client.analyze_matchup(MY_TEAM, 3)
+    analysis = await client.analyze_matchup(MY_TEAM, 3, basis="projections")
     roster = await client.get_team_roster(MY_TEAM)
     rec_ids = {r.playerId for r in analysis.playerRecommendations}
     active_eligible = {e.playerId for e in roster.entries if e.lineupSlotName != "IR"}
@@ -786,7 +787,7 @@ async def test_near_band_and_consistent_strategy_notes(client):
 @pytest.mark.asyncio
 async def test_simulate_roster_move_reports_deltas_on_one_basis(client):
     sim = await client.simulate_roster_move(
-        MY_TEAM, drop_ids=[1004], add_ids=[9001], matchup_period=3
+        MY_TEAM, drop_ids=[1004], add_ids=[9001], matchup_period=3, basis="projections"
     )
     assert sim.dropped == ["Benched Guy (1004)"] and sim.added == ["Streamer One (9001)"]
     assert (sim.expectedGamesBefore, sim.expectedGamesAfter) == (8.0, 12.0), "DEN has 4 games"
@@ -949,11 +950,20 @@ def test_blend_averages_lines_and_recomputes_percentages():
         points=10.0,
         freeThrowsMade=2.0,
         freeThrowsAttempted=4.0,
-        gamesPlayed=8,
+        gamesPlayed=10,
     )
+    # a full sample (10+ games): a plain mean
     blended = _blend(a, b)
     assert blended.timeframe == "blend" and blended.points == 15.0
     assert blended.freeThrowsAttempted == 4.5 and blended.freeThrowPercentage == pytest.approx(66.7)
+    assert _blend(a, b.model_copy(update={"gamesPlayed": 60})).points == 15.0
+
+    # a short sample counts for less: 8 games -> 40% season, 1 game -> 5%, none -> 0
+    eight = _blend(a, b.model_copy(update={"gamesPlayed": 8}))
+    assert eight.points == 16.0 and eight.freeThrowsAttempted == 4.6
+    assert eight.freeThrowPercentage == pytest.approx(69.6)
+    assert _blend(a, b.model_copy(update={"gamesPlayed": 1})).points == 19.5
+    assert _blend(a, b.model_copy(update={"gamesPlayed": None})).points == 20.0
 
 
 # --------------------------------------------------------------------------- scoring period echo, lock rule
