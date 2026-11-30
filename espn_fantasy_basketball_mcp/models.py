@@ -329,6 +329,8 @@ class OpponentPlayerSummary(BaseModel):
     gamesInProjection: float = 0.0  # games the projection counted (0 for a locked-out bench)
     countsInProjection: bool = True
     availabilityNote: str | None = None
+    # True when the opponent has dropped him but he is still locked into this week's lineup
+    droppedStillInLineup: bool | None = None
     injuryStatus: str | None = None
     injuryDetails: str | None = None
     projectedPerGame: dict[str, float] | None = None  # scoring categories (+ made/attempted)
@@ -357,6 +359,9 @@ class MatchupAnalysis(BaseModel):
     basisDescription: str | None = None
     basisNotes: list[str] = []
     rosterSource: str | None = None
+    # "live" or "final" (see MatchupTeam.scoreSource), and what that means for today's games
+    scoreSource: str | None = None
+    scoreNote: str | None = None
     # The league's lineup lock rule, which the lineup warnings are written for
     lineupLockRule: str | None = None
     lineupLockDescription: str | None = None
@@ -700,6 +705,10 @@ class RosterEntry(BaseModel):
     injuryStatus: str | None = None
     todaysGame: TodaysGame | None = None  # Today's game info if player has a game
     lineupLocked: bool | None = None  # This slot is locked for the roster's scoring period
+    # True for a player this team has dropped (onTeamId is no longer this team) who is still
+    # in a locked starting slot of this week's lineup: under a weekly lock he keeps scoring
+    # for this team until the matchup period ends. Absent for everyone else.
+    droppedStillInLineup: bool | None = None
 
 
 class PendingAdd(BaseModel):
@@ -745,6 +754,9 @@ class Roster(BaseModel):
     # another team or the free-agent pool (a dropped player whose lineup slot was locked). They
     # are removed from `entries` so projections never count them.
     staleEntriesRemoved: list[str] | None = None
+    # Dropped players kept on the roster because they are locked into a starting slot for the
+    # rest of this matchup period (weekly lock); each entry also has droppedStillInLineup
+    droppedStillInLineup: list[str] | None = None
 
 
 class MatchupTeam(BaseModel):
@@ -758,6 +770,10 @@ class MatchupTeam(BaseModel):
     # analyze_matchup; the tools leave it out of their output because categoryScores,
     # componentStats and categoryWins/Losses/Ties carry everything in it.
     cumulativeScore: dict[str, Any] | None = None
+    # Where the scores came from: "live" (ESPN's cumulativeScoreLive: games in progress and
+    # games finished today are included) or "final" (cumulativeScore only: a day's games are
+    # added once that scoring period is final, so today's games are NOT in these numbers)
+    scoreSource: str | None = None
     categoryWins: int | None = None  # Categories this side leads in this matchup so far
     categoryLosses: int | None = None
     categoryTies: int | None = None
@@ -774,6 +790,8 @@ class Matchup(BaseModel):
     away: MatchupTeam | None = None
     winner: str | None = None
     playoff: bool | None = None
+    # Present for the matchup in progress: whether the scores include today's games
+    scoreNote: str | None = None
 
 
 class CurrentMatchup(BaseModel):
@@ -782,6 +800,7 @@ class CurrentMatchup(BaseModel):
     matchupId: int
     scoringPeriod: int
     rosterNote: str | None = None  # Where the rosters came from (today's, planned, historical)
+    scoreNote: str | None = None  # Whether the scores include today's games (see Matchup)
     yourTeam: MatchupTeam
     opponentTeam: MatchupTeam
     yourRoster: Roster

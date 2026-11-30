@@ -58,22 +58,34 @@ def matchup_period_window(
 
 
 def remaining_game_dates_by_player(
-    schedule: RosterScheduleSummary, now: datetime, window_end: date | None = None
+    schedule: RosterScheduleSummary,
+    now: datetime,
+    window_end: date | None = None,
+    unscored_from: date | None = None,
 ) -> dict[int, list[date]]:
-    """The dates of each player's games that have not started yet, within the matchup window.
+    """The dates of each player's games that are not in the matchup score yet, within the window.
 
-    Games already played (or in progress) are reflected in the matchup's current category
-    scores, so projecting them again would double count. Games after ``window_end`` belong
-    to a later matchup period and are excluded; the schedule summaries deliberately fetch an
-    extra week so ``gamesNextWeek`` can be reported.
+    Games already in the matchup's current category scores must not be projected again, and
+    games that are in neither bucket silently vanish from the projection. Which games the
+    score holds depends on where it came from: ESPN's live score (``cumulativeScoreLive``)
+    includes games in progress, so only games that have not tipped off remain. Its end-of-day
+    score (``cumulativeScore``) only takes a day's games once that scoring period is final
+    (seen live 2026-11-29: at 21:40 CT the score still excluded every game played that day),
+    so pass that day as ``unscored_from`` and every game on or after it counts as remaining,
+    started or not. Games after ``window_end`` belong to a later matchup period and are
+    excluded; the schedule summaries deliberately fetch an extra week so ``gamesNextWeek``
+    can be reported.
 
-    A game counts as remaining when its tip-off (``datetimeISO``) is later than ``now``.
-    When only the date is known, a game dated today or later counts.
+    Without ``unscored_from`` a game counts as remaining when its tip-off (``datetimeISO``)
+    is later than ``now``. When only the date is known, a game dated today or later counts.
 
     Args:
         schedule: Roster schedule summary for one fantasy team
         now: Timezone-aware current time
         window_end: Last date (inclusive) of the matchup period, or None for no bound
+        unscored_from: First day whose games the matchup score does not include yet (the
+            current scoring day when only the end-of-day score is available), or None when
+            the score is live
 
     Returns:
         Mapping of playerId -> dates of the remaining games, in schedule order
@@ -88,6 +100,9 @@ def remaining_game_dates_by_player(
             except ValueError:
                 continue
             if window_end is not None and game_day > window_end:
+                continue
+            if unscored_from is not None and game_day >= unscored_from:
+                dates.append(game_day)
                 continue
             tip_off: datetime | None = None
             if game.datetimeISO:

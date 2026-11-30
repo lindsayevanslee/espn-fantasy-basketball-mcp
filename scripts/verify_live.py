@@ -431,6 +431,12 @@ async def main() -> int:
         current = settings.status.currentMatchupPeriod
         report.info("this makes many requests; allow 30-90 seconds")
         analysis = await client.analyze_matchup(team_id, current)
+        # The end-of-day score leaves out today's games; the live one is what ESPN shows
+        report.check(
+            analysis.scoreSource == "live",
+            "current matchup is read from ESPN's live score (cumulativeScoreLive)",
+            analysis.scoreNote or f"scoreSource={analysis.scoreSource}",
+        )
         window = await client.get_matchup_period_dates(current, settings)
         start, end = (window[0].isoformat(), window[1].isoformat()) if window else (None, None)
         schedule = await client.get_roster_schedule_summary(team_id, start, end, current)

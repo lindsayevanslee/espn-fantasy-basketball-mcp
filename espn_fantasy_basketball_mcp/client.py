@@ -995,6 +995,13 @@ class ESPNFantasyBasketballClient:
         filter_stale = scoring_period is None or (
             latest_period is not None and scoring_period >= latest_period
         )
+        # Under a weekly lock a starter dropped mid-week stays in the locked lineup and keeps
+        # scoring for this team until the matchup period ends, so he is kept (and flagged) on
+        # any roster inside the current matchup period. From the next period on he is gone.
+        in_current_period = (
+            period_date is None or next_period_start is None or period_date < next_period_start
+        )
+        keep_locked_starters = lock_rule in WEEKLY_LOCK_RULES and in_current_period
 
         # The NBA scoreboard for the roster's day (today by default), once for all players.
         # A roster requested for Wednesday must carry Wednesday's games, not today's.
@@ -1016,17 +1023,34 @@ class ESPNFantasyBasketballClient:
             if team_data["id"] == team_id:
                 roster_entries = []
                 stale_entries: list[str] = []
+                still_in_lineup: list[str] = []
                 for entry in (team_data.get("roster") or {}).get("entries") or []:
                     # Build player data from the nested structure
                     player_data = entry["playerPoolEntry"]["player"]
 
                     # A player dropped after his lineup slot locked stays in today's roster
                     # entries with onTeamId pointing at his new team (0 = free-agent pool).
-                    # He cannot score for this team, so leave him out of the current roster.
-                    # Rosters for an explicit (historical) scoring period keep every entry,
-                    # because onTeamId is always the player's *current* team.
+                    # On the bench or IR he scores nothing either way, and under a daily lock
+                    # he is gone from tomorrow, so he is left out of the current roster. In a
+                    # locked STARTING slot under a weekly lock he still scores for this team
+                    # for the rest of the week (seen live 2026-11-29: an opponent's dropped
+                    # UTIL starter's four games were all in that team's matchup totals), so
+                    # he is kept and flagged. Rosters for an explicit (historical) scoring
+                    # period keep every entry, because onTeamId is always the *current* team.
                     on_team_id = entry["playerPoolEntry"].get("onTeamId")
-                    if filter_stale and on_team_id is not None and on_team_id != team_id:
+                    dropped = on_team_id is not None and on_team_id != team_id
+                    dropped_starter = (
+                        dropped
+                        and filter_stale
+                        and keep_locked_starters
+                        and entry.get("lineupSlotId") not in (self._SLOT_BENCH, self._SLOT_IR)
+                    )
+                    if dropped_starter:
+                        still_in_lineup.append(
+                            f"{player_data.get('fullName', player_data.get('id'))} "
+                            f"(onTeamId={on_team_id})"
+                        )
+                    elif filter_stale and dropped:
                         stale_entries.append(
                             f"{player_data.get('fullName', player_data.get('id'))} "
                             f"(onTeamId={on_team_id})"
@@ -1174,6 +1198,7 @@ class ESPNFantasyBasketballClient:
                         injuryStatus=injury_status,
                         todaysGame=todays_game,
                         lineupLocked=entry["playerPoolEntry"].get("lineupLocked"),
+                        droppedStillInLineup=True if dropped_starter else None,
                     )
 
                     roster_entries.append(roster_entry)
@@ -1259,6 +1284,7 @@ class ESPNFantasyBasketballClient:
                     unlockedSlots=unlocked_slots,
                     note=note,
                     staleEntriesRemoved=stale_entries or None,
+                    droppedStillInLineup=still_in_lineup or None,
                 )
 
         # Log the detailed error but return generic message
@@ -1291,7 +1317,11 @@ class ESPNFantasyBasketballClient:
             on_team = entry.playerPoolEntry.onTeamId
             return on_team is None or on_team == team_id
 
-        kept = [e for e in base.entries if owned(e)]
+        # A dropped starter still locked into this week's lineup was kept by get_team_roster;
+        # he stays for this week's view but never carries into a later day's planned lineup
+        kept = [
+            e for e in base.entries if owned(e) or (e.droppedStillInLineup and not slots_from_later)
+        ]
         later_by_id = {e.playerId: e for e in later.entries if owned(e)}
         entries: list[RosterEntry] = []
         for entry in kept:
@@ -1437,6 +1467,7 @@ class ESPNFantasyBasketballClient:
                 injuryStatus=entry.injuryStatus,
                 todaysGame=entry.todaysGame,
                 lineupLocked=entry.lineupLocked,
+                droppedStillInLineup=entry.droppedStillInLineup,
             )
 
             slim_entries.append(slim_entry)
@@ -1456,6 +1487,7 @@ class ESPNFantasyBasketballClient:
             unlockedSlots=roster.unlockedSlots,
             note=roster.note,
             staleEntriesRemoved=roster.staleEntriesRemoved,
+            droppedStillInLineup=roster.droppedStillInLineup,
         )
 
     @staticmethod
@@ -2176,7 +2208,8 @@ class ESPNFantasyBasketballClient:
         # The schedule view returns every matchup period with cumulative scores; the
         # scoringPeriodId query parameter is a day index and must not be set from the week.
         url = f"{self.BASE_URL}/seasons/{self.year}/segments/0/leagues/{self.league_id}"
-        params = {"view": "mMatchup"}
+        # mMatchupScore adds cumulativeScoreLive (the live category totals) to each side
+        params: dict[str, Any] = {"view": ["mMatchup", "mMatchupScore"]}
 
         data = await self._make_request(url, params)
 
@@ -2235,6 +2268,17 @@ class ESPNFantasyBasketballClient:
         except Exception as e:
             logger.warning(f"Could not get team names: {e}")
 
+        # Only the matchup in progress has a live score, and only there can the end-of-day
+        # score be behind; say which one the numbers are
+        current_period_id: int | None = None
+        current_scoring_day: str | None = None
+        try:
+            status = (await self.get_league_settings()).status
+            current_period_id = status.currentMatchupPeriod
+            current_scoring_day = status.latestScoringPeriodDate
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"Could not read the current matchup period for the score note: {e}")
+
         matchups = []
         for schedule_item in data.get("schedule", []):
             # Now that scoring_period is guaranteed to be set, filter by it
@@ -2269,6 +2313,14 @@ class ESPNFantasyBasketballClient:
                     away=away_team,
                     winner=schedule_item.get("winner"),
                     playoff=schedule_item.get("playoff"),
+                    scoreNote=(
+                        self._score_note(
+                            {t.scoreSource for t in (home_team, away_team) if t is not None},
+                            current_scoring_day,
+                        )
+                        if scoring_period == current_period_id
+                        else None
+                    ),
                 )
                 matchups.append(matchup)
 
@@ -2294,7 +2346,7 @@ class ESPNFantasyBasketballClient:
             MatchupTeam object with parsed data
         """
         team_data = team_data or {}
-        cumulative_score = team_data.get("cumulativeScore") or {}
+        cumulative_score, score_source = self._matchup_score(team_data)
 
         # Convert stat IDs to human-readable category names
         # cumulativeScore has structure: {"scoreByStat": {"0": {"score": 409.0, ...}, ...}}
@@ -2326,6 +2378,7 @@ class ESPNFantasyBasketballClient:
             totalProjectedPoints=team_data.get("totalProjectedPoints"),
             gamesPlayed=team_data.get("gamesPlayed"),
             cumulativeScore=cumulative_score,  # Keep raw data for percentage calculations
+            scoreSource=score_source,
             categoryWins=count("wins"),
             categoryLosses=count("losses"),
             categoryTies=count("ties"),
@@ -2513,6 +2566,7 @@ class ESPNFantasyBasketballClient:
             matchupId=matchup.id,
             scoringPeriod=scoring_period,
             rosterNote=roster_note,
+            scoreNote=matchup.scoreNote,
             yourTeam=your_team_data,
             opponentTeam=opponent_team_data,
             yourRoster=your_roster,
@@ -2533,6 +2587,39 @@ class ESPNFantasyBasketballClient:
     @staticmethod
     def _availability(entry: RosterEntry) -> tuple[str, float]:
         return player_availability(entry)
+
+    @staticmethod
+    def _matchup_score(team_data: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """One side's category scores and where they came from ("live" or "final").
+
+        ESPN carries two versions. ``cumulativeScore`` only takes a day's games once that
+        scoring period is final: on 2026-11-29 at 21:40 CT it still excluded every game played
+        that day (8 player-games on one side, 5 on the other). ``cumulativeScoreLive`` is what
+        ESPN's matchup page shows and includes games in progress. Prefer the live one; a past
+        or future matchup has none, and there the final score is the whole story.
+        """
+        live = team_data.get("cumulativeScoreLive")
+        if isinstance(live, dict):
+            by_stat = live.get("scoreByStat")
+            if isinstance(by_stat, dict) and by_stat:
+                return live, "live"
+        return team_data.get("cumulativeScore") or {}, "final"
+
+    @staticmethod
+    def _score_note(sources: set[str | None], scoring_day: str | None) -> str:
+        """What the current matchup's scores do and do not include, in one sentence."""
+        if sources == {"live"}:
+            return (
+                "Scores are ESPN's live totals (cumulativeScoreLive): games finished or in "
+                "progress today are included, a game in progress at its totals so far"
+            )
+        day = scoring_day or "the current scoring day"
+        return (
+            "ESPN's live score was not in the response, so these are its end-of-day totals "
+            f"(cumulativeScore), which EXCLUDE every game played on {day}: ESPN adds a day's "
+            "games only once that scoring period is final. The category record shown is as of "
+            "the previous day; do not read it as the live score"
+        )
 
     @staticmethod
     def _games_remaining_by_player(

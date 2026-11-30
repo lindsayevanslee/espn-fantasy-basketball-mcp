@@ -274,6 +274,9 @@ async def get_team_roster(
             and the note says when that starts. When omitted, players ESPN
             still lists but who were dropped (onTeamId no longer this team) are removed and
             named in staleEntriesRemoved; a historical day is returned exactly as stored.
+            Exception: under a weekly lock a dropped player still locked into a STARTING slot
+            keeps scoring for this team until the matchup period ends, so he stays on the
+            roster with droppedStillInLineup=true (also listed in droppedStillInLineup).
 
     Returns:
         Dictionary with team roster including all players, positions, per-game stats
@@ -419,6 +422,9 @@ async def get_matchups(
     Returns:
         One object: {"count": N, "matchups": [...]}, never a bare list.
         List of matchup dictionaries with home/away teams and scores.
+        For the matchup in progress each side has scoreSource: "live" (ESPN's live totals,
+        today's finished and in-progress games included) or "final" (end-of-day totals that
+        EXCLUDE today's games); scoreNote spells out which, so quote it with the score.
         Category scores are provided in both numeric stat IDs (cumulativeScore) and
         human-readable names (categoryScores) for easier interpretation.
     """
@@ -475,6 +481,13 @@ async def get_my_current_matchup(
           get_team_roster(scoring_period=...)) or the next matchup period is the first chance
           to change it (weekly lock)
         - staleEntriesRemoved (per roster): players ESPN still listed but who were dropped
+        - droppedStillInLineup (per roster, and true on the entry): dropped players kept
+          because they are locked into a starting slot for the rest of this week (weekly
+          lock) and still score for that team
+        - scoreSource on each team ("live" or "final") and scoreNote: "live" scores include
+          games finished or in progress today; "final" are ESPN's end-of-day totals, which
+          EXCLUDE today's games, so the category record is as of yesterday. Always say which
+          one you are quoting
         - winner: Winner determination (if available)
         - playoff: Whether this is a playoff matchup
     """
@@ -956,6 +969,13 @@ async def analyze_matchup(
           counted), and percentage categoryProjections carry the made/attempted behind the
           current and projected values, so the FG% / FT% arithmetic can be checked
         - currentCategoryWins/Losses/Ties: Current category record
+        - scoreSource / scoreNote: whether the current scores are ESPN's live totals or its
+          end-of-day totals. End-of-day totals exclude every game played today, so those
+          games are projected (started or not) instead of read from the score, and the
+          current record is as of yesterday; scoreNote says how many games that is per side
+        - a dropped player still locked into a weekly lineup is kept on his team's roster
+          (droppedStillInLineup on opponentPlayers / roster entries): he scores until the
+          week ends
         - projectedCategoryWins/Losses: Projected category record
         - alternateBasis / alternateProjectedRecord / basisDisagreements: the projection
           re-run on the other everyday basis (season actuals vs ESPN projections) and the

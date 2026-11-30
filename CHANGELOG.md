@@ -3,6 +3,23 @@
 ## [Unreleased]
 
 ### Fixed
+- The matchup tools read ESPN's end-of-day score (`cumulativeScore`), which takes a day's games
+  only once that scoring period is final, while counting a game as "played" from tip-off. From
+  the first tip of the day until ESPN closed it, that day's games were in neither the current
+  score nor the remaining games: on 2026-11-29 at 21:40 CT `get_my_current_matchup` showed a
+  1-7 score with every game of the day missing (8 player-games on one side, 5 on the other)
+  and `analyze_matchup` projected from it with 0 games remaining. `get_matchups`,
+  `get_my_current_matchup` and `analyze_matchup` (and the tools built on it) now request
+  `mMatchupScore` and use ESPN's live totals (`cumulativeScoreLive`) when present. Each side
+  carries `scoreSource` ("live" / "final") and the matchup a `scoreNote`. When only the
+  end-of-day score is available, every game on ESPN's current scoring day is projected,
+  started or not, and the note says how many games that is per side.
+- Under a weekly lineup lock, a player dropped mid-week who is still locked into a starting
+  slot keeps scoring for that team until the matchup period ends, but he was removed from the
+  roster as a stale entry, so that team was projected a starter short. He is now kept, flagged
+  `droppedStillInLineup` on the entry, the roster and `opponentPlayers`, and named in
+  `strategyNotes`. Dropped bench/IR players, daily-lock leagues and next week's rosters are
+  unchanged (still removed, still listed in `staleEntriesRemoved`).
 - Turnovers were projected, and counted in the current and projected records, as won by the
   team with MORE turnovers. `analyze_matchup`, `simulate_roster_move` and `optimize_lineup`
   now treat turnovers (and any category the league marks `isReverseItem`) as lower-wins:
