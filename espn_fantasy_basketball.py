@@ -14,6 +14,7 @@ from mcp.types import ContentBlock
 from pydantic import BaseModel
 
 from espn_fantasy_basketball_mcp.client import ESPNFantasyBasketballClient
+from espn_fantasy_basketball_mcp.review import review_matchup as review_matchup_impl
 
 # Configure logging to stderr
 logging.basicConfig(
@@ -370,17 +371,24 @@ async def get_transactions(
     scoring_period: int | None = None,
     team_id: int | None = None,
     include_lineup_changes: bool = False,
+    days: int = 14,
     league_id: int | None = None,
     year: int | None = None,
 ) -> dict:
     """Recent league transactions: adds, drops, waiver claims and trades, newest first.
 
     Use it to answer "why is this player on waivers" (who dropped him and when), "what did my
-    opponent change this week", or to see pending waiver claims.
+    opponent change this week", or to see pending waiver claims. ESPN answers for one day per
+    request, so by default the last `days` days are searched and merged; `periodsSearched`
+    in the response says exactly which. A move older than that needs a larger `days` or its
+    `scoring_period`.
 
     Args:
         limit: Maximum transactions to return (1-200, default 25)
-        scoring_period: Only one scoring period (day; 1 = opening night) (optional)
+        scoring_period: Only one scoring period (day; 1 = opening night) (optional; overrides
+            days)
+        days: How many days back to search when scoring_period is not given (1-60, default
+            14, i.e. this matchup week and the one before)
         team_id: Only transactions by, or moving a player to/from, this team (optional; NOT
             defaulted from ESPN_TEAM_ID, so the whole league is returned unless you pass one)
         include_lineup_changes: Also return plain lineup saves (ESPN logs every one as a
@@ -389,16 +397,30 @@ async def get_transactions(
         year: ESPN season ID, the year the season ends in (e.g., 2027 for 2026-27) (optional, uses ESPN_YEAR env var or defaults to the current season)
 
     Returns:
-        One object: {"count": N, "transactions": [...]}, never a bare list.
-        List of transactions with type, status (EXECUTED / PENDING / ...), team, dates, the
-        players moved (ADD / DROP with names) and a one-line summary.
+        One object: {"count": N, "transactions": [...], "periodsSearched": "..."}, never a
+        bare list. List of transactions with type, status (EXECUTED / PENDING / ...), team,
+        dates, the players moved (ADD / DROP with names) and a one-line summary. An empty
+        list means no moves in periodsSearched, not no moves this season.
     """
     league_id, year, espn_s2, swid = _get_espn_credentials(league_id, year)
     client = ESPNFantasyBasketballClient(league_id, year, espn_s2, swid)
     transactions = await client.get_transactions(
-        int(limit), scoring_period, team_id, include_lineup_changes
+        int(limit), scoring_period, team_id, include_lineup_changes, int(days)
     )
-    return _listing("transactions", [_dump(t) for t in transactions])
+    result = _listing("transactions", [_dump(t) for t in transactions])
+    if scoring_period:
+        result["periodsSearched"] = f"scoring period {scoring_period} only"
+    else:
+        periods = await client.transaction_periods(int(days))
+        result["periodsSearched"] = (
+            f"scoring periods {periods[0]}-{periods[-1]} (the last {int(days)} days, through "
+            "the day moves made now take effect)"
+            if periods
+            else "ESPN's current scoring period only (the league status could not be read)"
+        )
+    if len(transactions) >= int(limit):
+        result["periodsSearched"] += f"; stopped at limit={int(limit)}, older moves may be cut"
+    return result
 
 
 @mcp.tool()
@@ -905,14 +927,16 @@ async def get_player_schedule(
 async def analyze_matchup(
     team_id: int | None = None,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = "blend",
     league_id: int | None = None,
     year: int | None = None,
 ) -> dict:
     """Analyze a matchup and provide strategic recommendations.
 
-    `basis` chooses the per-game numbers used for BOTH teams: "projections" (ESPN's
-    rest-of-season projections, default), "season" (this season's actuals), "last_7",
+    `basis` chooses the per-game numbers used for BOTH teams: "blend" (default: ESPN's
+    projections mixed with this season's actuals, equal weight once a player has 10 games and
+    less season weight before that), "projections" (ESPN's rest-of-season projections alone,
+    which have run 10-13% above what players actually averaged), "season" (actuals), "last_7",
     "last_15", "last_30", or "blend" (mean of projections and season). The response says which
     basis it used, lists players who fell back to projections, and gives every player's season,
     projected and basis per-game lines side by side. Rosters are today's players (the same
@@ -1018,6 +1042,71 @@ async def analyze_matchup(
 
 
 @mcp.tool()
+async def review_matchup(
+    team_id: int | None = None,
+    matchup_period: int | None = None,
+    basis: str = "blend",
+    league_id: int | None = None,
+    year: int | None = None,
+) -> dict:
+    """Review a matchup week after the fact: what each player actually did, against what the
+    per-game numbers expected. Use it for "why was the projection off", "why did I lose
+    rebounds", "who let me down this week" and "what did my bench leave on the table".
+
+    It rebuilds the week from ESPN's records: the lineup each team had on each day, and every
+    player's box-score line for that day. Only days in a starting slot count, exactly as the
+    matchup is scored. Expected totals are the per-game line on `basis` times the games his
+    NBA team played on those days. Everything in the response is ESPN data or arithmetic on
+    it; nothing is estimated. It makes about ten ESPN requests, so use it for one week at a
+    time.
+
+    Args:
+        team_id: Your team ID (optional, uses ESPN_TEAM_ID env var)
+        matchup_period: Matchup period (week) to review (optional). Defaults to the most
+            recent one with a finished day: the current week, or last week when asked on the
+            first day of a new one. Use get_league_settings for the period numbers.
+        basis: per-game numbers for the expected side: blend (default), projections, season,
+            last_7, last_15 or last_30. These are TODAY's numbers, so season averages already
+            include the reviewed games and understate how surprising the week was.
+        league_id: ESPN Fantasy Basketball league ID (optional, uses ESPN_LEAGUE_ID env var)
+        year: ESPN season ID, the year the season ends in (e.g., 2027 for 2026-27) (optional, uses ESPN_YEAR env var or defaults to the current season)
+
+    Returns:
+        Dictionary with:
+        - matchupPeriod, window, daysReviewed, complete (false while the week is in progress
+          or its last day is not final; a game in progress may be partial)
+        - categories: per scoring category, yourActual / opponentActual (from box scores),
+          yourExpected / opponentExpected, actualResult, expectedResult and asExpected. For
+          counting categories, actual - expected is split per side into gamesEffect (per-game
+          line x games missed) and performanceEffect (output in the games played vs the line)
+        - actualRecord / expectedRecord: W-L-T over the categories
+        - yourTeam / opponentTeam: gamesScheduled, gamesPlayed, gamesMissed, actual and
+          expected totals (with made/attempted shots), ESPN's own scoreReported with its
+          scoreSource, and unreconciled (scoreReported - actual, only where they differ: a
+          stat correction, a day ESPN has not scored yet, or a lineup the review cannot see)
+        - players (per team): slots by day ("UTIL x7", "BENCH x3, PG x4"), gamesScheduled /
+          gamesPlayed / gamesMissed while starting, actual and expected totals, the perGame
+          line used, pointsVsExpected, benchGamesPlayed / benchActual (games played on the
+          bench or IR, which did not count), and droppedStillInLineup
+        - notes: the categories that flipped, who missed games, the biggest scoring gaps and
+          what the benches left unused
+        - method: the arithmetic and its caveats in one paragraph
+    """
+    league_id, year, espn_s2, swid = _get_espn_credentials(league_id, year)
+    team_id = _get_team_id(team_id)
+    if team_id is None:
+        raise ValueError(
+            "team_id is required. Provide it as a parameter or set ESPN_TEAM_ID environment variable."
+        )
+    if matchup_period is not None:
+        matchup_period = int(matchup_period) if isinstance(matchup_period, str) else matchup_period
+
+    client = ESPNFantasyBasketballClient(league_id, year, espn_s2, swid)
+    review = await review_matchup_impl(client, team_id, matchup_period, basis)
+    return _dump(review)
+
+
+@mcp.tool()
 async def simulate_roster_move(
     drop_ids: list[int] | None = None,
     add_ids: list[int] | None = None,
@@ -1027,7 +1116,7 @@ async def simulate_roster_move(
     missed_games: dict[str, int] | None = None,
     team_id: int | None = None,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = "blend",
     league_id: int | None = None,
     year: int | None = None,
 ) -> dict:
@@ -1074,7 +1163,7 @@ async def simulate_roster_move(
         team_id: Your team ID (optional, uses ESPN_TEAM_ID env var)
         matchup_period: Matchup period to project (optional, defaults to the next one, like
             analyze_matchup; pass the current period for this week)
-        basis: projections (default), season, last_7, last_15, last_30 or blend
+        basis: blend (default), projections, season, last_7, last_15 or last_30
         league_id: ESPN Fantasy Basketball league ID (optional, uses ESPN_LEAGUE_ID env var)
         year: ESPN season ID, the year the season ends in (optional)
 
@@ -1138,7 +1227,7 @@ async def rank_streamers(
     candidate_ids: list[int] | None = None,
     team_id: int | None = None,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = "blend",
     pool_size: int = 25,
     top: int = 10,
     league_id: int | None = None,
@@ -1163,7 +1252,7 @@ async def rank_streamers(
         team_id: Your team ID (optional, uses ESPN_TEAM_ID env var)
         matchup_period: Matchup period to rank for (optional, defaults to the next one, like
             analyze_matchup; pass the current period for this week)
-        basis: projections (default), season, last_7, last_15, last_30 or blend
+        basis: blend (default), projections, season, last_7, last_15 or last_30
         pool_size: How many of the most-owned free agents to consider when candidate_ids is
             not given (1-50, default 25)
         top: How many ranked options to return (1-50, default 10)
@@ -1209,7 +1298,7 @@ async def rank_streamers(
 async def optimize_lineup(
     team_id: int | None = None,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = "blend",
     top: int = 3,
     league_id: int | None = None,
     year: int | None = None,
@@ -1231,7 +1320,7 @@ async def optimize_lineup(
         team_id: Your team ID (optional, uses ESPN_TEAM_ID env var)
         matchup_period: Matchup period to optimise for (optional, defaults to the next one,
             like analyze_matchup; pass the current period for this week)
-        basis: projections (default), season, last_7, last_15, last_30 or blend
+        basis: blend (default), projections, season, last_7, last_15 or last_30
         top: How many lineups to return, best first (1-10, default 3)
         league_id: ESPN Fantasy Basketball league ID (optional, uses ESPN_LEAGUE_ID env var)
         year: ESPN season ID, the year the season ends in (optional)

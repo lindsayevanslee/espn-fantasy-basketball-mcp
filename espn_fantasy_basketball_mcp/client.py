@@ -21,6 +21,7 @@ from .analysis import simulate_roster_move as simulate_roster_move_impl
 from .constants import (
     ABBREV_ALIASES,
     AVAILABILITY_FACTORS,
+    DEFAULT_BASIS,
     GAME_LOG_GAMES,
     GAME_LOG_STAT_IDS,
     INJURY_SEVERITY,
@@ -33,6 +34,7 @@ from .constants import (
     SLOT_BENCH,
     SLOT_IR,
     STAT_ID_TO_CATEGORY,
+    TRANSACTION_DAYS,
     WEEKLY_LOCK_RULES,
     normalize_nba_abbrev,
 )
@@ -2674,7 +2676,7 @@ class ESPNFantasyBasketballClient:
         return week_boundaries(date_str, week_start_day)
 
     async def analyze_matchup(
-        self, team_id: int, matchup_period: int | None = None, basis: str = "projections"
+        self, team_id: int, matchup_period: int | None = None, basis: str = DEFAULT_BASIS
     ) -> MatchupAnalysis:
         """Analyze a matchup: category projections, close categories, start/sit priorities and
         lineup warnings. `basis` picks the per-game numbers for both teams (projections,
@@ -2687,7 +2689,7 @@ class ESPNFantasyBasketballClient:
         drop_id: int | None = None,
         candidate_ids: list[int] | None = None,
         matchup_period: int | None = None,
-        basis: str = "projections",
+        basis: str = DEFAULT_BASIS,
         pool_size: int = 25,
         top: int = 10,
     ) -> StreamerRanking:
@@ -2707,7 +2709,7 @@ class ESPNFantasyBasketballClient:
         drop_ids: list[int],
         add_ids: list[int],
         matchup_period: int | None = None,
-        basis: str = "projections",
+        basis: str = DEFAULT_BASIS,
         start_ids: list[int] | None = None,
         sit_ids: list[int] | None = None,
         absent_ids: list[int] | None = None,
@@ -2747,7 +2749,7 @@ class ESPNFantasyBasketballClient:
         self,
         team_id: int,
         matchup_period: int | None = None,
-        basis: str = "projections",
+        basis: str = DEFAULT_BASIS,
         top: int = 3,
     ) -> LineupOptimization:
         """Rank every valid starting lineup by the matchup projection. See
@@ -3782,6 +3784,65 @@ class ESPNFantasyBasketballClient:
             logs[pid] = [line for _, line in played[:games]]
         return logs
 
+    async def get_player_period_logs(
+        self, player_ids: list[int], periods: int
+    ) -> dict[int, dict[int, dict[str, float]]]:
+        """Each player's box-score line by scoring period (day), this season only.
+
+        The same per-game stat sets as get_player_game_logs, keyed by the day they were played
+        so they can be matched to a lineup. Days a player did not play are absent.
+
+        Args:
+            player_ids: ESPN player IDs
+            periods: How many of the most recent scoring periods to ask ESPN for
+
+        Returns:
+            playerId -> {scoringPeriodId -> {stat name: value}}; every requested player has
+            an entry (empty when ESPN returned no games for him).
+        """
+        if not player_ids:
+            return {}
+        for requested in player_ids:
+            self._validate_positive_int(requested, "player_id")
+        self._validate_positive_int(periods, "periods")
+
+        url = f"{self.BASE_URL}/seasons/{self.year}/segments/0/leagues/{self.league_id}"
+        filter_dict = {
+            "players": {
+                "filterIds": {"value": player_ids},
+                "filterStatsForTopScoringPeriodIds": {
+                    "value": periods,
+                    "additionalValue": [f"00{self.year}"],
+                },
+            }
+        }
+        headers = {"x-fantasy-filter": json.dumps(filter_dict)}
+        data = await self._make_request(url, {"view": "kona_player_info"}, headers)
+
+        logs: dict[int, dict[int, dict[str, float]]] = {pid: {} for pid in player_ids}
+        for entry in data.get("players") or []:
+            info = entry.get("player") or {}
+            pid = info.get("id")
+            if not isinstance(pid, int) or pid not in logs:
+                continue
+            for stat_set in info.get("stats") or []:
+                raw = stat_set.get("stats") or {}
+                period = stat_set.get("scoringPeriodId")
+                if (
+                    stat_set.get("statSplitTypeId") != 5
+                    or stat_set.get("statSourceId") != 0
+                    or stat_set.get("seasonId") != self.year
+                    or not isinstance(period, int)
+                    or not isinstance(raw, dict)
+                    or not (raw.get("40") or 0) > 0
+                ):
+                    continue
+                logs[pid][period] = {
+                    name: float(raw.get(stat_id) or 0.0)
+                    for stat_id, name in GAME_LOG_STAT_IDS.items()
+                }
+        return logs
+
     @overload
     async def get_player_stats(self, player_id: int, timeframe: str = ...) -> PlayerStats: ...
 
@@ -4541,14 +4602,40 @@ class ESPNFantasyBasketballClient:
 
     # ------------------------------------------------------------------ transactions
 
+    async def transaction_periods(self, days: int = TRANSACTION_DAYS) -> range:
+        """The scoring periods get_transactions searches when none is given.
+
+        The last ``days`` days up to ESPN's current scoring period, plus any later period
+        that moves made now are charged to (status.transactionScoringPeriod). Empty when the
+        league status cannot be read, in which case ESPN's default (today only) is used.
+        """
+        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 60:
+            raise ValueError(f"Invalid days: {days}. Must be between 1 and 60.")
+        try:
+            status = (await self.get_league_settings()).status
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Could not read the league status for the transaction window: {e}")
+            return range(0)
+        latest = status.latestScoringPeriod
+        last = max(latest, status.transactionScoringPeriod or latest)
+        first = max(status.firstScoringPeriod or 1, 1, latest - days + 1)
+        return range(first, last + 1)
+
     async def get_transactions(
         self,
         limit: int = 25,
         scoring_period: int | None = None,
         team_id: int | None = None,
         include_lineup_changes: bool = False,
+        days: int = TRANSACTION_DAYS,
     ) -> list[Transaction]:
         """Recent league transactions (adds, drops, waiver claims, trades), newest first.
+
+        ESPN's mTransactions2 view answers for ONE scoring period (day) per request: asked
+        without one it returns only the current day's (seen live 2026-11-29: an opponent's
+        drop made the day before was missing until that day was requested). So without
+        ``scoring_period`` the last ``days`` scoring periods, through the day adds made now
+        take effect, are each requested and merged.
 
         Uses ESPN's mTransactions2 view. Player and team IDs are resolved to names. Answers
         "who dropped this player and when" and so why he is on waivers.
@@ -4562,6 +4649,7 @@ class ESPNFantasyBasketballClient:
             scoring_period: Restrict to one scoring period (day); default is ESPN's current
             team_id: Only transactions proposed by, or moving a player to/from, this team
             include_lineup_changes: Also return pure lineup saves
+            days: How many scoring periods back to search when scoring_period is not given
         """
         if not isinstance(limit, int) or limit < 1 or limit > 200:
             raise ValueError(f"Invalid limit: {limit}. Must be between 1 and 200.")
@@ -4569,11 +4657,35 @@ class ESPNFantasyBasketballClient:
         self._validate_positive_int(team_id, "team_id")
 
         url = f"{self.BASE_URL}/seasons/{self.year}/segments/0/leagues/{self.league_id}"
-        params: dict[str, Any] = {"view": "mTransactions2"}
-        if scoring_period:
-            params["scoringPeriodId"] = str(scoring_period)
-        data = await self._make_request(url, params)
-        raw = [t for t in (data.get("transactions") or []) if isinstance(t, dict)]
+        periods: list[int | None] = [scoring_period]
+        if scoring_period is None:
+            periods = list(await self.transaction_periods(days)) or [None]
+
+        async def one_period(period: int | None) -> list[dict[str, Any]]:
+            params: dict[str, Any] = {"view": "mTransactions2"}
+            if period:
+                params["scoringPeriodId"] = str(period)
+            data = await self._make_request(url, params)
+            return [t for t in (data.get("transactions") or []) if isinstance(t, dict)]
+
+        # One day failing must not hide the others; a single-day request still raises
+        fetched = await asyncio.gather(
+            *(one_period(p) for p in periods), return_exceptions=len(periods) > 1
+        )
+        failures = [f for f in fetched if isinstance(f, BaseException)]
+        if failures and len(failures) == len(fetched):
+            raise failures[0]
+        if failures:
+            logger.warning(f"{len(failures)} of {len(fetched)} transaction days failed to load")
+        seen: set[Any] = set()
+        raw: list[dict[str, Any]] = []
+        for batch in fetched:
+            for t in batch if isinstance(batch, list) else []:
+                # ESPN can repeat a transaction across days; without an id keep every one
+                key = t.get("id") or id(t)
+                if key not in seen:
+                    seen.add(key)
+                    raw.append(t)
 
         def involves(t: dict[str, Any]) -> bool:
             if team_id is None:

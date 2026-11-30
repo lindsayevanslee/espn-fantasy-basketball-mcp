@@ -547,6 +547,38 @@ async def main() -> int:
         report.error("analyze_matchup", exc)
         traceback.print_exc()
 
+    # ------------------------------------------------------------------ 4b. review, moves
+    section("4b. review_matchup (last finished week) and the transaction window")
+    try:
+        from espn_fantasy_basketball_mcp.review import review_matchup
+
+        finished = settings.status.currentMatchupPeriod - 1
+        if finished < 1:
+            report.skip("review_matchup", "no finished matchup period yet")
+        else:
+            review = await review_matchup(client, team_id, finished)
+            report.info(
+                f"matchup period {finished}: actual {review.actualRecord}, expected "
+                f"{review.expectedRecord} on {review.basis}"
+            )
+            # A finished week's box scores must add up to ESPN's own matchup score
+            for label, side in (("your", review.yourTeam), ("opponent's", review.opponentTeam)):
+                report.check(
+                    not side.unreconciled,
+                    f"{label} box scores add up to ESPN's score for a finished week",
+                    f"score - box scores: {side.unreconciled}",
+                )
+        periods = await client.transaction_periods()
+        moves = await client.get_transactions(limit=200)
+        report.check(
+            len(periods) > 1,
+            "transaction log searches a window of days",
+            f"scoring periods {periods[0]}-{periods[-1]}: {len(moves)} moves" if periods else "",
+        )
+    except Exception as exc:  # noqa: BLE001
+        report.error("review_matchup / transactions", exc)
+        traceback.print_exc()
+
     # ------------------------------------------------------------------ 5. search
     section("5. search_players -> find a player from your own roster by surname")
     try:

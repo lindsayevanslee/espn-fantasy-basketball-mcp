@@ -24,10 +24,12 @@ from zoneinfo import ZoneInfo
 
 from .constants import (
     AVAILABILITY_FACTORS,
+    BLEND_FULL_SAMPLE_GAMES,
     CATEGORY_HELP_THRESHOLDS,
     CLOSE_MARGINS,
     CLOSE_PERCENTAGE_FALLBACK,
     CLOSE_PERCENTAGE_MAKES,
+    DEFAULT_BASIS,
     HURTS_RATIO,
     LINEUP_SLOT_NAMES,
     SHOOTING_THRESHOLDS,
@@ -336,11 +338,14 @@ BASIS_DESCRIPTIONS = {
     "last_7": "per-game averages over the last 7 days",
     "last_15": "per-game averages over the last 15 days",
     "last_30": "per-game averages over the last 30 days",
-    "blend": "the mean of ESPN's projections and this season's actual per-game averages",
+    "blend": (
+        "ESPN's projections mixed with this season's actual per-game averages (equal weight "
+        "once a player has 10 games; fewer games give the actuals proportionally less)"
+    ),
 }
 
 
-def projection_method(end_date: str, basis: str = "projections", weekly_lock: bool = False) -> str:
+def projection_method(end_date: str, basis: str = DEFAULT_BASIS, weekly_lock: bool = False) -> str:
     """Spell out how the projections are built, so the reader can weigh them."""
     slots = (
         "Only players in starting slots count: this league locks lineups for the week, so a "
@@ -401,13 +406,24 @@ class MatchupInputs:
     assume_returns: frozenset[int] = frozenset()
 
 
+def blend_season_weight(games_played: int | None) -> float:
+    """How much of the blend is season actuals: half at a full sample, games/20 before it."""
+    played = max(games_played or 0, 0)
+    return min(played, BLEND_FULL_SAMPLE_GAMES) / (2 * BLEND_FULL_SAMPLE_GAMES)
+
+
 def _blend(a: PlayerStats, b: PlayerStats) -> PlayerStats:
-    """Mean of two per-game lines; percentages recomputed from blended made/attempted."""
+    """Projection line ``a`` mixed with season line ``b``; percentages from made/attempted.
+
+    The season line's weight grows with the games behind it (see blend_season_weight): a
+    plain mean let one six-minute game drag a returning player's line halfway to nothing.
+    """
+    weight = blend_season_weight(b.gamesPlayed)
     values: dict[str, Any] = {}
     for name in COUNTING_FIELDS:
         x, y = getattr(a, name, None), getattr(b, name, None)
         if x is not None and y is not None:
-            values[name] = round((x + y) / 2, 2)
+            values[name] = round(x * (1 - weight) + y * weight, 2)
         else:
             values[name] = x if x is not None else y
     for pct, made, att in (
@@ -419,7 +435,11 @@ def _blend(a: PlayerStats, b: PlayerStats) -> PlayerStats:
             values[pct] = round(m / t * 100, 1)
         else:
             x, y = getattr(a, pct, None), getattr(b, pct, None)
-            values[pct] = round((x + y) / 2, 1) if x is not None and y is not None else x or y
+            values[pct] = (
+                round(x * (1 - weight) + y * weight, 1)
+                if x is not None and y is not None
+                else x or y
+            )
     gp = a.gamesPlayed if a.gamesPlayed is not None else b.gamesPlayed
     return PlayerStats(
         playerId=a.playerId, playerName=a.playerName, timeframe="blend", gamesPlayed=gp, **values
@@ -428,16 +448,23 @@ def _blend(a: PlayerStats, b: PlayerStats) -> PlayerStats:
 
 def basis_stats(inputs: MatchupInputs, player_id: int) -> PlayerStats | None:
     """Per-game line for a player on the chosen basis, falling back to projections."""
-    if inputs.basis == "blend":
-        proj = inputs.stats.get("projections", {}).get(player_id)
-        season = inputs.stats.get("season", {}).get(player_id)
+    return line_for(inputs.stats, inputs.basis, player_id)
+
+
+def line_for(
+    stats: dict[str, dict[int, PlayerStats]], basis: str, player_id: int
+) -> PlayerStats | None:
+    """Per-game line for a player on ``basis`` from fetch_stats output (projections fallback)."""
+    if basis == "blend":
+        proj = stats.get("projections", {}).get(player_id)
+        season = stats.get("season", {}).get(player_id)
         if proj and season and (season.gamesPlayed or 0) > 0:
             return _blend(proj, season)
         return proj or season
-    chosen = inputs.stats.get(inputs.basis, {}).get(player_id)
-    if chosen is not None and (inputs.basis == "projections" or _has_numbers(chosen)):
+    chosen = stats.get(basis, {}).get(player_id)
+    if chosen is not None and (basis == "projections" or _has_numbers(chosen)):
         return chosen
-    return inputs.stats.get("projections", {}).get(player_id)
+    return stats.get("projections", {}).get(player_id)
 
 
 def score_source(inputs: MatchupInputs) -> str | None:
@@ -544,7 +571,7 @@ async def gather_inputs(
     client: ESPNFantasyBasketballClient,
     team_id: int,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
 ) -> MatchupInputs:
     """Fetch everything the projection needs. Raises ValueError for a bad basis or no matchup."""
     if basis not in BASES:
@@ -1553,7 +1580,7 @@ async def analyze_matchup(
     client: ESPNFantasyBasketballClient,
     team_id: int,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
 ) -> MatchupAnalysis:
     """Analyze a matchup: category projections, close categories, start/sit priorities.
 
@@ -1900,7 +1927,7 @@ async def simulate_roster_move(
     drop_ids: list[int],
     add_ids: list[int],
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
     start_ids: list[int] | None = None,
     sit_ids: list[int] | None = None,
     absent_ids: list[int] | None = None,
@@ -2326,7 +2353,7 @@ async def rank_streamers(
     drop_id: int | None = None,
     candidate_ids: list[int] | None = None,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
     pool_size: int = 25,
     top: int = 10,
 ) -> StreamerRanking:
@@ -2566,7 +2593,7 @@ async def optimize_lineup(
     client: ESPNFantasyBasketballClient,
     team_id: int,
     matchup_period: int | None = None,
-    basis: str = "projections",
+    basis: str = DEFAULT_BASIS,
     top: int = 3,
 ) -> LineupOptimization:
     """Evaluate every valid starting lineup with the matchup projection and rank them.

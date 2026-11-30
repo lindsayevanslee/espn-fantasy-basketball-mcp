@@ -355,7 +355,7 @@ class MatchupAnalysis(BaseModel):
     # Which per-game numbers built the projection, for BOTH teams: projections (default),
     # season, last_7, last_15, last_30 or blend. basisNotes lists players who had no line on
     # that basis and fell back to projections. rosterSource says where the rosters came from.
-    basis: str = "projections"
+    basis: str = "blend"
     basisDescription: str | None = None
     basisNotes: list[str] = []
     rosterSource: str | None = None
@@ -1099,3 +1099,73 @@ class Transaction(BaseModel):
     bidAmount: int | None = None
     items: list[TransactionItem] = []
     summary: str  # e.g. "Fifth Team dropped Zed Streamer (free-agent move, 2026-11-01)"
+
+
+class ReviewPlayer(BaseModel):
+    """One player's part in a reviewed matchup: what he did while in a starting slot, next to
+    what his per-game line expected over the games he was scheduled for."""
+
+    playerId: int
+    playerName: str
+    slots: str  # e.g. "UTIL x7" or "BENCH x3, PG x4": lineup slot by day
+    gamesScheduled: int = 0  # his NBA team's games on days he was in a starting slot
+    gamesPlayed: int = 0  # of those, the ones he has a box-score line for
+    gamesMissed: int = 0  # scheduled - played while starting: the games the projection lost
+    actual: dict[str, float] | None = None  # box-score totals that counted for the team
+    expected: dict[str, float] | None = None  # per-game line x gamesScheduled
+    perGame: dict[str, float] | None = None  # the per-game line used (the chosen basis)
+    pointsVsExpected: float | None = None
+    benchGamesPlayed: int | None = None  # games he played while on the bench or IR
+    benchActual: dict[str, float] | None = None  # what those games would have added
+    droppedStillInLineup: bool | None = None
+
+
+class ReviewTeam(BaseModel):
+    teamId: int
+    teamName: str | None = None
+    gamesScheduled: int = 0
+    gamesPlayed: int = 0
+    gamesMissed: int = 0
+    actual: dict[str, float]  # summed from the starters' box scores
+    expected: dict[str, float]
+    scoreReported: dict[str, float] | None = None  # ESPN's matchup score for the same stats
+    scoreSource: str | None = None
+    # scoreReported - actual, only the stats that differ; empty when the box scores add up
+    unreconciled: dict[str, float] | None = None
+    players: list[ReviewPlayer]
+
+
+class ReviewCategory(BaseModel):
+    category: str
+    lowerIsBetter: bool = False
+    yourActual: float | None = None
+    opponentActual: float | None = None
+    yourExpected: float | None = None
+    opponentExpected: float | None = None
+    actualResult: str  # win / loss / tie, from the box scores
+    expectedResult: str
+    asExpected: bool
+    # Counting categories only: actual - expected split into games (per-game line x games
+    # missed) and performance (what was done in the games played vs the per-game line)
+    yourGamesEffect: float | None = None
+    yourPerformanceEffect: float | None = None
+    opponentGamesEffect: float | None = None
+    opponentPerformanceEffect: float | None = None
+
+
+class MatchupReview(BaseModel):
+    """A finished (or in-progress) matchup period, actual against expected."""
+
+    matchupPeriod: int
+    window: list[str]  # [first_day, last_day]
+    daysReviewed: list[str]  # the days with a lineup on record, through ESPN's current day
+    complete: bool  # every day of the window is reviewed and final
+    basis: str
+    basisDescription: str
+    method: str
+    yourTeam: ReviewTeam
+    opponentTeam: ReviewTeam
+    categories: list[ReviewCategory]
+    actualRecord: str  # W-L-T from the box scores
+    expectedRecord: str
+    notes: list[str]
