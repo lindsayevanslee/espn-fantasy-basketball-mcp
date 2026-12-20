@@ -919,6 +919,59 @@ class ESPNFantasyBasketballClient:
         except (ValueError, OSError):
             return None
 
+    def _roster_request(
+        self, scoring_period: int | None
+    ) -> tuple[str, dict[str, Any], dict[str, str]]:
+        """The league-wide roster request (every team's roster for one day)."""
+        url = f"{self.BASE_URL}/seasons/{self.year}/segments/0/leagues/{self.league_id}"
+        # Include stats for rostered players
+        filter_dict = {
+            "players": {
+                "filterStatsForTopScoringPeriodIds": {
+                    "value": 5,
+                    "additionalValue": [
+                        f"00{self.year}",  # Current season actuals
+                        f"10{self.year}",  # Projections
+                    ],
+                }
+            }
+        }
+        headers = {"x-fantasy-filter": json.dumps(filter_dict)}
+        params: dict[str, Any] = {"view": ["mRoster", "mTeam"]}
+        if scoring_period:
+            params["scoringPeriodId"] = str(scoring_period)
+        return url, params, headers
+
+    async def get_lineups(self, scoring_period: int) -> dict[int, dict[int, int]]:
+        """Every team's lineup as ESPN stored it for one past day.
+
+        The same request get_team_roster makes, read for lineup slots only. The response is
+        large and a past day never changes, so it is dropped from the response cache straight
+        away: a season of them would otherwise sit in memory.
+
+        Args:
+            scoring_period: The day (scoring period ID)
+
+        Returns:
+            teamId -> {playerId -> lineupSlotId}
+        """
+        self._validate_positive_int(scoring_period, "scoring_period")
+        url, params, headers = self._roster_request(scoring_period)
+        data = await self._make_request(url, params, headers)
+        type(self)._response_cache.pop(self._cache_key(url, params, headers), None)
+        lineups: dict[int, dict[int, int]] = {}
+        for team in data.get("teams") or []:
+            team_id = team.get("id")
+            if not isinstance(team_id, int):
+                continue
+            slots: dict[int, int] = {}
+            for entry in (team.get("roster") or {}).get("entries") or []:
+                pid, slot = entry.get("playerId"), entry.get("lineupSlotId")
+                if isinstance(pid, int) and isinstance(slot, int):
+                    slots[pid] = slot
+            lineups[team_id] = slots
+        return lineups
+
     async def get_team_roster(self, team_id: int, scoring_period: int | None = None) -> Roster:
         """Get roster for a specific team with player stats included.
 
@@ -936,29 +989,7 @@ class ESPNFantasyBasketballClient:
         self._validate_positive_int(team_id, "team_id")
         self._validate_positive_int(scoring_period, "scoring_period")
 
-        url = f"{self.BASE_URL}/seasons/{self.year}/segments/0/leagues/{self.league_id}"
-
-        # Build filter to include stats for rostered players
-        filter_dict = {
-            "players": {
-                "filterStatsForTopScoringPeriodIds": {
-                    "value": 5,
-                    "additionalValue": [
-                        f"00{self.year}",  # Current season actuals
-                        f"10{self.year}",  # Projections
-                    ],
-                }
-            }
-        }
-
-        import json
-
-        headers = {"x-fantasy-filter": json.dumps(filter_dict)}
-        params: dict[str, Any] = {"view": ["mRoster", "mTeam"]}
-
-        if scoring_period:
-            params["scoringPeriodId"] = str(scoring_period)
-
+        url, params, headers = self._roster_request(scoring_period)
         data = await self._make_request(url, params, headers)
 
         # ESPN's public injury report gives the reason/timeline behind an injury status
@@ -3892,6 +3923,116 @@ class ESPNFantasyBasketballClient:
                     for stat_id, name in GAME_LOG_STAT_IDS.items()
                 }
         return logs
+
+    SEASON_GAMES_BATCH = 50  # players per request: a season of box scores is ~50 KB a player
+
+    async def get_season_games(
+        self,
+        player_ids: list[int] | None = None,
+        top_owned: int | None = None,
+        league_defaults: bool = False,
+    ) -> dict[int, dict[str, Any]]:
+        """Every game of the season for each player, including the ones he sat out.
+
+        ESPN keeps one stat set per game his NBA team played (statSplitTypeId 5), empty when
+        he did not play, each tagged with the team he was on that day. Checked against team
+        schedules on 2026-12-20: a player's entries were exactly his team's games to date, and
+        a traded player's entries switch teams on the day of the trade. So this is both his
+        game log and his schedule as it actually was.
+
+        Args:
+            player_ids: ESPN player IDs. Give this or top_owned
+            top_owned: Instead of IDs, the N most-owned players across ESPN
+            league_defaults: Ask ESPN's public default league instead of this league. Player
+                data is the same and needs no login; ownership is then ESPN-wide
+
+        Returns:
+            playerId -> {"name": str, "games": {scoringPeriodId: box score, or None when his
+            team played without him}, "projection": ESPN's current per-game season projection
+            or None, "prior": last season's per-game averages with "games" or None}
+        """
+        if (player_ids is None) == (top_owned is None):
+            raise ValueError("Give exactly one of player_ids and top_owned")
+        for requested in player_ids or []:
+            self._validate_positive_int(requested, "player_id")
+        self._validate_positive_int(top_owned, "top_owned")
+
+        league = "leaguedefaults/1" if league_defaults else f"leagues/{self.league_id}"
+        url = f"{self.BASE_URL}/seasons/{self.year}/segments/0/{league}"
+        # ESPN counts back this many games across seasons; 100 covers a full season to date
+        stats_filter = {
+            "value": 100,
+            "additionalValue": [f"00{self.year}", f"10{self.year}", f"00{self.year - 1}"],
+        }
+        batch = self.SEASON_GAMES_BATCH
+        filters: list[dict[str, Any]] = []
+        if player_ids is not None:
+            ids = sorted(set(player_ids))
+            filters = [
+                {"filterIds": {"value": ids[i : i + batch]}} for i in range(0, len(ids), batch)
+            ]
+        else:
+            filters = [
+                {
+                    "limit": min(batch, (top_owned or 0) - offset),
+                    "offset": offset,
+                    "sortPercOwned": {"sortPriority": 1, "sortAsc": False},
+                }
+                for offset in range(0, top_owned or 0, batch)
+            ]
+
+        out: dict[int, dict[str, Any]] = {}
+        for chosen in filters:
+            players_filter = {**chosen, "filterStatsForTopScoringPeriodIds": stats_filter}
+            headers = {"x-fantasy-filter": json.dumps({"players": players_filter})}
+            params = {"view": "kona_player_info"}
+            data = await self._make_request(url, params, headers)
+            # Megabytes each and only wanted once: do not leave them in the response cache
+            type(self)._response_cache.pop(self._cache_key(url, params, headers), None)
+            for entry in data.get("players") or []:
+                info = entry.get("player") or {}
+                pid = info.get("id")
+                if isinstance(pid, int):
+                    out[pid] = self._season_games_of(info)
+        return out
+
+    async def get_current_scoring_period(self) -> int | None:
+        """Today's scoring period from ESPN's public season record (no league, no login)."""
+        data = await self._make_request(f"{self.BASE_URL}/seasons/{self.year}")
+        period = ((data or {}).get("currentScoringPeriod") or {}).get("id")
+        return period if isinstance(period, int) and period > 0 else None
+
+    def _season_games_of(self, info: dict[str, Any]) -> dict[str, Any]:
+        """One player's season from his kona_player_info stat sets (see get_season_games)."""
+
+        def line(raw: dict[str, Any]) -> dict[str, float]:
+            return {
+                name: float(raw.get(stat_id) or 0.0) for stat_id, name in GAME_LOG_STAT_IDS.items()
+            }
+
+        games: dict[int, dict[str, float] | None] = {}
+        projection: dict[str, float] | None = None
+        prior: dict[str, float] | None = None
+        for stat_set in info.get("stats") or []:
+            raw = stat_set.get("stats")
+            if not isinstance(raw, dict):
+                raw = {}
+            season, split = stat_set.get("seasonId"), stat_set.get("statSplitTypeId")
+            source, period = stat_set.get("statSourceId"), stat_set.get("scoringPeriodId")
+            averages = stat_set.get("averageStats")
+            if split == 5 and source == 0 and season == self.year and isinstance(period, int):
+                games[period] = line(raw) if (raw.get("40") or 0) > 0 else None
+            elif split == 0 and isinstance(averages, dict) and averages:
+                if source == 1 and season == self.year:
+                    projection = line(averages)
+                elif source == 0 and season == self.year - 1 and (raw.get("42") or 0) > 0:
+                    prior = {**line(averages), "games": float(raw["42"])}
+        return {
+            "name": info.get("fullName") or str(info.get("id")),
+            "games": games,
+            "projection": projection,
+            "prior": prior,
+        }
 
     @overload
     async def get_player_stats(self, player_id: int, timeframe: str = ...) -> PlayerStats: ...

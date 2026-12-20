@@ -241,7 +241,7 @@ class ReturnScenario(BaseModel):
     returnDate: str | None = None
     # "placeholder" (ESPN's next-game date), "no_timetable" (ESPN's note says so), "reported"
     returnDateType: str | None = None
-    gamesAssumed: float  # games he plays in this scenario that the projection does not count
+    gamesAssumed: float  # expected games this scenario adds to the projection
     projectedRecord: str  # "W-L-T" for you in this scenario
     expectedCategoryWins: float
     matchupWinProbability: float
@@ -289,8 +289,9 @@ class PlayerRecommendation(BaseModel):
     availability: str | None = (
         None  # ACTIVE, DAY_TO_DAY, QUESTIONABLE, DOUBTFUL, OUT, SUSPENDED, IR, FA
     )
-    # gamesRemaining discounted by availability: the games this player is expected to PLAY,
-    # whatever slot he is in. An OUT player with a reported return date inside the window
+    # gamesRemaining discounted by availability and by the share of scheduled games a player
+    # who is not ruled out actually plays: the games this player is expected to PLAY,
+    # whatever slot he is in (3.68 for 4 scheduled games). An OUT player with a reported return date inside the window
     # keeps the games on and after that date.
     expectedGames: float | None = None
     # The games the projection actually counted for him. Equal to expectedGames when his slot
@@ -384,15 +385,17 @@ class MatchupAnalysis(BaseModel):
     # Additional context
     yourGamesRemaining: int | None = None  # Scheduled games not yet played, all rostered players
     opponentGamesRemaining: int | None = None
-    # Games remaining discounted by availability (OUT, IR, FA...) and, in a weekly-lock
-    # league, by slot: bench players' games never reach the score, so they are not counted.
+    # Games remaining discounted by availability (OUT, IR, FA...), by the share of scheduled
+    # games a player who is not ruled out actually plays (see projectionMethod) and, in a
+    # weekly-lock league, by slot: bench players' games never reach the score.
     yourExpectedGames: float | None = None
     opponentExpectedGames: float | None = None
-    # Why expected games are below games remaining: one line per discounted player
+    # Why expected games are below games remaining: one line per player discounted for a
+    # reason of his own, one for everyone else, then the arithmetic
     expectedGamesBreakdown: list[str] = []
     opponentExpectedGamesBreakdown: list[str] = []
     # Weekly-lock leagues only: your bench players with games left that the projection does
-    # not count ("Name: 3 playable game(s)"), so a swap can be weighed before the lock.
+    # not count ("Name: 2.76 playable game(s)"), so a swap can be weighed before the lock.
     benchPlayersNotCounted: list[str] = []
     # The projection re-run on the alternate basis (projections <-> season) and where the two
     # disagree, one line per category ("steals: projections say win (close, lead 1.2); season
@@ -1184,3 +1187,91 @@ class MatchupReview(BaseModel):
     actualRecord: str  # W-L-T from the box scores
     expectedRecord: str
     notes: list[str]
+
+
+# --------------------------------------------------------------------------- backtest
+class BacktestCalibrationBin(BaseModel):
+    """Calls whose favourite was given a win probability in one range."""
+
+    probabilityRange: str  # e.g. "60-70%"
+    calls: int
+    meanProbability: float  # what the model said, on average
+    observed: float  # how often the favourite really won
+
+
+class BacktestCategory(BaseModel):
+    category: str
+    calls: int  # category calls decided (neither projected nor actual tie)
+    correct: int
+    accuracy: float | None = None
+    # Counting categories: sum of actual team totals / sum of projected (1.0 = unbiased;
+    # below 1 the projection ran high). Percentages: mean of actual - projected, in points
+    actualOverProjected: float | None = None
+    meanPercentageError: float | None = None
+    # Counting categories, games actually played only: actual / (per-game line x games played)
+    perGameActualOverLine: float | None = None
+    # Share of team totals that landed inside the projection's 80% range
+    intervalCoverage: float | None = None
+
+
+class BacktestBasis(BaseModel):
+    basis: str
+    description: str
+    # True when the basis uses ESPN's projection as it stands TODAY, which the tool could
+    # not have had at the time: it flatters the basis and is shown for reference only
+    hindsight: bool = False
+    categoryCalls: int
+    categoryCallsCorrect: int
+    categoryAccuracy: float | None = None
+    # 90% range for categoryAccuracy from resampling whole weeks (None with under 2 weeks)
+    accuracyRange: list[float] | None = None
+    # categoryAccuracy minus the "season" basis's on the same calls, with its 90% range
+    accuracyVsSeason: float | None = None
+    accuracyVsSeasonRange: list[float] | None = None
+    actualTies: int  # calls left out because the category really was tied
+    projectedTies: int  # calls left out because the projection had it tied
+    brierScore: float | None = None  # mean (favourite's probability - won)^2; 0.25 = coin flip
+    calibration: list[BacktestCalibrationBin] = []
+    matchups: int
+    matchupWinnersCorrect: int
+    matchupAccuracy: float | None = None
+    matchupBrierScore: float | None = None
+    meanAbsCategoryWinError: float | None = None  # |expected category wins - actual|
+    intervalCoverage: float | None = None  # all categories pooled; the target is 0.80
+    playerWeeks: int  # started player-weeks with at least one scheduled game
+    playerWeeksOnFallback: int  # of those, projected from another basis (no data on this one)
+    playerWeeksWithoutLine: int  # of those, with no numbers at all (projected as zero)
+    categories: list[BacktestCategory] = []
+
+
+class BacktestWeek(BaseModel):
+    matchupPeriod: int
+    window: list[str]
+    matchups: int
+    gamesScheduled: int
+    gamesPlayed: int
+    categoryAccuracy: dict[str, float | None]  # basis -> share of calls right that week
+
+
+class BacktestUniverse(BaseModel):
+    name: str  # "league", "allPlay" or "shuffled"
+    description: str
+    matchups: int
+    teamWeeks: int
+    gamesScheduled: int  # starters' scheduled games
+    gamesPlayed: int
+    gamesPlayedRate: float | None = None
+    bases: list[BacktestBasis] = []
+    weeks: list[BacktestWeek] = []
+
+
+class BacktestReport(BaseModel):
+    season: int
+    source: str  # "league" (real lineups) or "pool" (hypothetical teams, no league)
+    matchupPeriods: list[int]
+    categories: list[str]
+    gamesFactor: float
+    universes: list[BacktestUniverse]
+    reconciliation: str | None = None
+    notes: list[str] = []
+    method: str

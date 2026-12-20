@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from espn_fantasy_basketball import _default_season  # noqa: E402
+from espn_fantasy_basketball_mcp.backtest import collect_league_data, run_backtest  # noqa: E402
 from espn_fantasy_basketball_mcp.client import ESPNFantasyBasketballClient  # noqa: E402
 
 
@@ -774,6 +775,39 @@ async def main() -> int:
             )
     except Exception as exc:  # noqa: BLE001
         report.error("Lineup and streamers", exc)
+        traceback.print_exc()
+
+    # ------------------------------------------------------------------ backtest inputs
+    section("backtest: stored lineups and season game logs")
+    try:
+        finished = settings.status.currentMatchupPeriod - 1
+        if finished < 1:
+            report.skip("backtest inputs", "no finished matchup period yet")
+        else:
+            data = await collect_league_data(client, [finished])
+            teams = data.lineups.get(finished, {})
+            report.check(
+                bool(teams) and all(teams.values()),
+                f"Stored lineups read for matchup period {finished}",
+                f"{len(teams)} teams, {sum(len(t) for t in teams.values())} started players, "
+                f"{len(data.matchups.get(finished, []))} matchups",
+            )
+            sat_out = sum(1 for g in data.games.values() for box in g.values() if box is None)
+            report.check(
+                bool(data.games) and all(data.games.values()),
+                "Every started player has a season game log",
+                f"{len(data.games)} players, {sat_out} team games sat out, "
+                f"{len(data.priors)} with last season's averages",
+            )
+            result = run_backtest(data, bases=["season"], universes=["league"])
+            text = result.reconciliation or "ESPN sent no matchup scores to compare with"
+            report.check(
+                result.reconciliation is not None and "Largest gaps" not in text,
+                "Box scores on started days add up to ESPN's matchup scores",
+                text,
+            )
+    except Exception as exc:  # noqa: BLE001
+        report.error("Backtest inputs", exc)
         traceback.print_exc()
 
     report.summary()

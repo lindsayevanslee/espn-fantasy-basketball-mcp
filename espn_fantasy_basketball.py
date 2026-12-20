@@ -978,7 +978,10 @@ async def analyze_matchup(
           already projected lost by a wide margin is not penalised. Each reasoning carries the
           per-game numbers behind it.
         - projectionMethod: how the projections are built (per-game averages x expected
-          remaining games; a point estimate, with the range in outcomeRange). An OUT player with a reported return date
+          remaining games; a point estimate, with the range in outcomeRange). A scheduled
+          game of a player who is not ruled out counts as 0.92 of a game (the share starters
+          really played over finished weeks), so expectedGames is 3.68 for 4 scheduled games,
+          not 4; quote it as "about 3.7 expected games", not as a missed game. An OUT player with a reported return date
           inside the window keeps the games on and after that date; injuryReturnDateType says
           whether a date is "reported", a next-game "placeholder" or comes with "no_timetable",
           and only a reported one counts. In a weekly-lock league
@@ -986,8 +989,9 @@ async def analyze_matchup(
           listed under benchPlayersNotCounted and each player carries gamesInProjection /
           countsInProjection next to expectedGames (what he would play if started)
         - yourGamesRemaining / yourExpectedGames and expectedGamesBreakdown: scheduled games
-          not yet played, the counted figure, and one line per discounted player explaining
-          the gap (same for the opponent)
+          not yet played, the counted figure, and the gap explained: one line per player
+          discounted for a reason of his own, one for everyone else (the 0.92 above), and
+          the arithmetic (same for the opponent)
         - opponentPlayers: the opponent's roster as the projection sees it (games remaining,
           availability, injury detail, projected per-game numbers)
         - per-game lines (basisPerGame, seasonPerGame, projectedPerGame) carry made/attempted

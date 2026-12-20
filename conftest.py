@@ -336,3 +336,15 @@ def sample_trending_player_data():
         "net_adds": 1550,
         "reason": "Increased add rate due to recent performance",
     }
+
+
+@pytest.fixture
+def every_game_played(monkeypatch):
+    """Count every scheduled game of a player who is not ruled out as a whole game.
+
+    The tools count one as GAME_PLAYED_RATE of a game. Modules that work other features out
+    by hand in whole games (slots, return dates, pending adds) ask for this so their
+    arithmetic stays readable; `tests/test_game_played_rate.py` and the fixture end-to-end
+    tests cover the real rate.
+    """
+    monkeypatch.setattr("espn_fantasy_basketball_mcp.analysis.GAME_PLAYED_RATE", 1.0)

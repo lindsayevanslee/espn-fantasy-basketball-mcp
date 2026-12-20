@@ -3,6 +3,24 @@
 ## [Unreleased]
 
 ### Added
+- `scripts/backtest.py` (with `espn_fantasy_basketball_mcp/backtest.py`): a research harness
+  that measures how accurate the matchup projection has been, on every finished week for
+  every team in the league. It is not exposed as a tool; it exists so changes to
+  `analyze_matchup` can be tested against what happened. Each player's per-game line is
+  rebuilt from his game log up to the day before the week, so nothing from the week itself
+  is used; teams are projected from the lineups they really started and scored against the
+  box scores. The league's real matchups are joined by every pairing of its teams each week
+  and by hypothetical teams dealt at random from the started players. It reports, per
+  basis, the share of category calls that were right (with a range from resampling whole
+  weeks and the difference from the season basis), whether the win probabilities came true,
+  how often totals landed in the 80% range, and how many scheduled games starters played.
+  `--public` runs it with no league and no login on a hypothetical league built from ESPN's
+  public player data, and `--save` / `--load` keep a run's data for repeating offline.
+- `get_season_games` (client): a player's whole season by day, including the games his NBA
+  team played without him and the team he was on for each. Checked against team schedules
+  on 2026-12-20: the entries are exactly his team's games, and season averages rebuilt from
+  them matched ESPN's for 60 of 60 players.
+
 - `review_matchup`: a matchup week after the fact. It rebuilds the week from the lineup ESPN
   has on record for each day and every player's box-score line for that day, and sets it
   beside what the per-game numbers expected for the same lineup: per category (actual and
@@ -24,6 +42,22 @@
   notes name the options that are waiver claims, and say so when ESPN gave no status.
 
 ### Changed
+- A scheduled game of a player who is not ruled out now counts as 0.92 of a game
+  (`GAME_PLAYED_RATE`) in `analyze_matchup`, `simulate_roster_move`, `optimize_lineup` and
+  `rank_streamers`, instead of a whole one. Players miss games nobody announced in advance
+  (rest, late scratches, new injuries): replayed over seven finished weeks of real box
+  scores (`scripts/backtest.py --public`), the per-game numbers were right but started
+  players played 89 to 91% of their teams' games, so projected totals ran about 10% high.
+  `expectedGames` is therefore 3.68 for four scheduled games, reported to two decimals, and
+  `expectedGamesBreakdown` gains a line for that discount so its lines still add up.
+- Ranges and win probabilities are wider: whether each game is played is now part of the
+  spread, and missed games are treated as coming in runs (`MISSED_GAMES_TOGETHER`, measured
+  at 0.28 to 0.35 from 700 player-weeks). On the same replay the old arithmetic's 80% ranges
+  held 69% of results and a stated 85% chance came true 78% of the time; the new one gives
+  81% and 82%, on early and late weeks alike. Which side is ahead before a week starts does
+  not change (every team is discounted alike), so the share of categories called right is
+  the same 71.7%. The measurement is from NBA-wide public data, not from any one league;
+  `scripts/backtest.py` against your own league will say whether 0.92 fits it.
 - A streamer on waivers is no longer credited with games before his claim processes: those
   games are left out of his projection, and `availabilityNote` says how many.
 - The default `basis` of `analyze_matchup`, `simulate_roster_move`, `optimize_lineup` and

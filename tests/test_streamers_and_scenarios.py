@@ -48,6 +48,9 @@ from tests.test_matchup_analysis import (
 )
 from tests.test_outcome_range import _analyze, _category, _points_matchup
 
+# Hand arithmetic here is in whole games; tests/test_game_played_rate.py covers the real rate
+pytestmark = pytest.mark.usefixtures("every_game_played")
+
 WINDOW = (TODAY - timedelta(days=3), TODAY + timedelta(days=3))
 PG, SG = 0, 1
 
@@ -364,7 +367,7 @@ async def test_a_placeholder_return_date_gets_a_what_if_scenario(monkeypatch):
     assert scenario.matchupWinProbability < analysis.outcomeRange.matchupWinProbability
     assert scenario.expectedCategoryWins < analysis.outcomeRange.expectedCategoryWins
     note = next(n for n in analysis.strategyNotes if n.startswith("What if the opponent's"))
-    assert "Player 201" in note and "placeholder" in note and "2 game(s)" in note
+    assert "Player 201" in note and "placeholder" in note and "(2 expected game(s))" in note
     # the what-if never leaks into the projection itself
     assert analysis.opponentExpectedGames == 0.0
 

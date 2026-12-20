@@ -30,6 +30,7 @@ from .constants import (
     CLOSE_PERCENTAGE_FALLBACK,
     CLOSE_PERCENTAGE_MAKES,
     DEFAULT_BASIS,
+    GAME_PLAYED_RATE,
     HURTS_RATIO,
     LINEUP_SLOT_NAMES,
     SHOOTING_THRESHOLDS,
@@ -182,7 +183,8 @@ class ExpectedGames:
 
     `playable` is what he is expected to play whatever slot he is in (scheduled games times
     the availability factor, or the games on and after a reported return date for a player
-    listed OUT). `counted` is what reaches the projection: `playable` when his slot scores,
+    listed OUT; either way times GAME_PLAYED_RATE, so it is rarely a whole number).
+    `counted` is what reaches the projection: `playable` when his slot scores,
     0 when it does not (bench in a weekly-lock league, IR).
     """
 
@@ -193,6 +195,9 @@ class ExpectedGames:
     counted: float
     slot_scores: bool
     note: str | None = None
+    # The chance each game behind `playable` is really played: the status factor x
+    # GAME_PLAYED_RATE. Used for the spread; 1.0 only when nothing is counted.
+    probability: float = 1.0
 
     @property
     def detail(self) -> str:
@@ -231,6 +236,8 @@ def expected_games_for(
     - A simulated absence (absence = games missed, from his next game) removes those games
       from `playable`; `scheduled` keeps the real count so the discount is visible.
     - Availability discounts as in `player_availability` (OUT = 0, DOUBTFUL = 0.5, ...).
+    - Every game that survives those discounts counts as GAME_PLAYED_RATE of a game: players
+      who are not ruled out still miss games nobody announced in advance.
     - A player listed OUT whose ESPN return date is a reported timeline (not the next-game
       placeholder ESPN lists for a player it has not ruled out, and not a date beside a note
       saying there is no timetable) and falls inside the window keeps the games on and after
@@ -260,13 +267,16 @@ def expected_games_for(
             if missed == scheduled
             else f"simulated: misses {missed} of {scheduled} game(s)"
         )
-    playable = len(game_dates) * factor
+    # No scheduled game is a sure thing, even for a healthy player: see GAME_PLAYED_RATE
+    probability = factor * GAME_PLAYED_RATE
+    playable = len(game_dates) * probability
     player = entry.playerPoolEntry.player
     return_date = _return_date(entry) if label == "OUT" and scheduled else None
     if return_date is not None:
         if assume_return and not (window_end is not None and return_date > window_end):
             back = sum(1 for d in game_dates if d >= return_date)
-            playable = float(back)
+            probability = GAME_PLAYED_RATE
+            playable = back * probability
             notes.append(f"what-if: assumed to play his {back} game(s) from {return_date}")
         elif player.injuryReturnDateType == "no_timetable":
             notes.append(
@@ -287,7 +297,8 @@ def expected_games_for(
             notes.append(f"expected return {return_date} is after this matchup period")
         else:
             back = sum(1 for d in game_dates if d >= return_date)
-            playable = float(back)
+            probability = GAME_PLAYED_RATE
+            playable = back * probability
             notes.append(
                 f"expected return {return_date}: {back} of {scheduled} game(s) on or after it count"
             )
@@ -309,23 +320,37 @@ def expected_games_for(
         counted=playable if slot_scores else 0.0,
         slot_scores=slot_scores,
         note="; ".join(notes) if notes else None,
+        probability=probability if playable > 0 else 1.0,
     )
+
+
+PLAYED_RATE_NOTE = (
+    f"a player who is not ruled out is counted for {GAME_PLAYED_RATE:.0%} of his team's games"
+)
 
 
 def expected_games_breakdown(
     entries: list[RosterEntry], games: dict[int, ExpectedGames]
 ) -> list[str]:
-    """One line per player whose remaining games are discounted, plus the arithmetic."""
+    """One line per player whose remaining games are discounted, plus the arithmetic.
+
+    A player discounted for a reason of his own (ruled out, doubtful, on the bench under a
+    weekly lock, a pending add) gets a line. Everyone else loses only the share of games any
+    player misses without notice (GAME_PLAYED_RATE) and is summed on one line, so the lines
+    add up to the gap between scheduled and expected games.
+    """
     lines: list[str] = []
     scheduled = 0
     expected = 0.0
+    rest_scheduled = 0
+    rest_expected = 0.0
     for entry in entries:
         g = games.get(entry.playerId)
         if g is None:
             continue
         scheduled += g.scheduled
         expected += g.counted
-        if g.scheduled > 0 and g.counted < g.scheduled:
+        if g.scheduled > 0 and g.counted < g.scheduled * GAME_PLAYED_RATE - 1e-9:
             player = entry.playerPoolEntry.player
             label = g.availability
             if not g.slot_scores and entry.lineupSlotId == SLOT_BENCH:
@@ -335,6 +360,15 @@ def expected_games_breakdown(
                 f"{player.fullName}: {g.scheduled} scheduled, {g.counted:g} expected "
                 f"({label}{detail})"
             )
+        else:
+            rest_scheduled += g.scheduled
+            rest_expected += g.counted
+    if rest_expected < rest_scheduled - 1e-9:
+        who = "Everyone else" if lines else "Every player"
+        rest = f"{who}: {rest_scheduled} scheduled, {rest_expected:g} expected ({PLAYED_RATE_NOTE})"
+        if not lines:
+            return [rest]  # one line says it all; there is nothing to add up
+        lines.append(rest)
     if lines:
         lines.append(
             f"{scheduled} scheduled - {scheduled - expected:g} discounted = {expected:g} expected"
@@ -370,7 +404,10 @@ def projection_method(end_date: str, basis: str = DEFAULT_BASIS, weekly_lock: bo
         f"{BASIS_DESCRIPTIONS.get(basis, basis)} (basis='{basis}'). Expected games are the "
         f"player's scheduled games from now through {end_date} multiplied by an availability "
         "factor: OUT, suspended, in the IR slot or unsigned = 0; DOUBTFUL = 0.5; everything "
-        "else = 1. A player listed OUT with a reported return date inside the window keeps the "
+        f"else = 1; and then by {GAME_PLAYED_RATE:g}, because players who are not ruled out "
+        "still miss games nobody announced in advance (rest, late scratches, new injuries): "
+        "over finished weeks, starters played about that share of their teams' games, so 4 "
+        f"scheduled games count as {4 * GAME_PLAYED_RATE:g}. A player listed OUT with a reported return date inside the window keeps the "
         "games on and after that date (a date that is only the team's next game, or that "
         "comes with a note saying there is no timetable, is ignored; returnScenarios shows "
         f"what changes if he plays). {slots}FG% and FT% are projected as made/attempted. A player "
@@ -789,7 +826,7 @@ def _counting_variance(
             getattr(line, stat, None) or 0.0,
             dispersion_ratio(inputs.dispersion.get(e.playerId), stat),
             g.counted,
-            g.factor,
+            g.probability,
             _sample_games(inputs, e.playerId, line),
         )
     return variance
@@ -823,7 +860,7 @@ def _shooting_loads(
                     shooting[1],
                     dispersion_ratio(inputs.dispersion.get(e.playerId), att_attr),
                     g.counted,
-                    g.factor,
+                    g.probability,
                     sample,
                 ),
                 games=g.counted,
@@ -1005,8 +1042,8 @@ def compute_analysis(inputs: MatchupInputs) -> MatchupAnalysis:
     opp_expected = {pid: g.counted for pid, g in opp_games.items()}
     your_games_remaining = sum(your_games_left.values())
     opp_games_remaining = sum(opp_games_left.values())
-    your_expected_games = round(sum(your_expected.values()), 1)
-    opp_expected_games = round(sum(opp_expected.values()), 1)
+    your_expected_games = round(sum(your_expected.values()), 2)
+    opp_expected_games = round(sum(opp_expected.values()), 2)
 
     # Per-game lines on the chosen basis, with fallbacks noted
     basis_notes = list(inputs.basis_notes)
@@ -1329,8 +1366,8 @@ def compute_analysis(inputs: MatchupInputs) -> MatchupAnalysis:
                 lineupSlotName=_slot,
                 gamesRemaining=_g.scheduled,
                 availability=_g.availability,
-                expectedGames=round(_g.playable, 1),
-                gamesInProjection=round(_g.counted, 1),
+                expectedGames=round(_g.playable, 2),
+                gamesInProjection=round(_g.counted, 2),
                 countsInProjection=_g.slot_scores,
                 availabilityNote=_g.note,
                 priority=priority,
@@ -1457,8 +1494,8 @@ def compute_analysis(inputs: MatchupInputs) -> MatchupAnalysis:
                 or dict(LINEUP_SLOT_NAMES).get(entry.lineupSlotId, f"SLOT_{entry.lineupSlotId}"),
                 gamesRemaining=og.scheduled,
                 availability=og.availability,
-                expectedGames=round(og.playable, 1),
-                gamesInProjection=round(og.counted, 1),
+                expectedGames=round(og.playable, 2),
+                gamesInProjection=round(og.counted, 2),
                 countsInProjection=og.slot_scores,
                 availabilityNote=og.note,
                 droppedStillInLineup=entry.droppedStillInLineup,
@@ -1486,7 +1523,7 @@ def compute_analysis(inputs: MatchupInputs) -> MatchupAnalysis:
         notes.append(
             f"Within reach (margin under {NEAR_FACTOR:g}x the close threshold): {', '.join(near)}"
         )
-    games_edge = round(your_expected_games - opp_expected_games, 1)
+    games_edge = round(your_expected_games - opp_expected_games, 2)
     if games_edge > 0:
         notes.append(
             f"You have {games_edge:g} more expected games remaining than your opponent - advantage"
@@ -1631,7 +1668,7 @@ def with_return_scenarios(analysis: MatchupAnalysis, inputs: MatchupInputs) -> M
             )
             before = analysis.yourExpectedGames if side == "you" else analysis.opponentExpectedGames
             after = what_if.yourExpectedGames if side == "you" else what_if.opponentExpectedGames
-            games = round((after or 0.0) - (before or 0.0), 1)
+            games = round((after or 0.0) - (before or 0.0), 2)
             if games <= 0 or what_if.outcomeRange is None:
                 continue
             player = e.playerPoolEntry.player
@@ -1663,8 +1700,8 @@ def with_return_scenarios(analysis: MatchupAnalysis, inputs: MatchupInputs) -> M
         flips = f"; flips {', '.join(s.categoriesFlipped)}" if s.categoriesFlipped else ""
         analysis.strategyNotes.append(
             f"What if {whose} {s.playerName} (listed OUT, return date {s.returnDate}"
-            f"{', ' + s.returnDateType if s.returnDateType else ''}) plays his "
-            f"{s.gamesAssumed:g} game(s) from then: expected category wins "
+            f"{', ' + s.returnDateType if s.returnDateType else ''}) plays from then "
+            f"({s.gamesAssumed:g} expected game(s)): expected category wins "
             f"{base_wins:g} -> {s.expectedCategoryWins:g}, chance of taking more categories "
             f"{analysis.outcomeRange.matchupWinProbability:.0%} -> "
             f"{s.matchupWinProbability:.0%}{flips}"

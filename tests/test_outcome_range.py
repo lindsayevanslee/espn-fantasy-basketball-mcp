@@ -54,6 +54,9 @@ from tests.test_matchup_analysis import (
     _stats,
 )
 
+# Hand arithmetic here is in whole games; tests/test_game_played_rate.py covers the real rate
+pytestmark = pytest.mark.usefixtures("every_game_played")
+
 WINDOW = (TODAY - timedelta(days=3), TODAY + timedelta(days=3))
 
 
@@ -94,8 +97,11 @@ def test_total_variance_matches_the_formula_by_hand():
 def test_a_doubtful_game_is_wider_than_a_certain_one_with_the_same_expectation():
     certain = total_variance(20.0, 2.0, 1.0, 1.0, 30.0)  # one game he plays
     doubtful = total_variance(20.0, 2.0, 1.0, 0.5, 30.0)  # two games at 50% each
-    # 2 * (0.5 * 40 + 0.25 * 400) = 240, plus the same 40 / 30 for the average
-    assert doubtful == pytest.approx(240.0 + 40.0 / 30.0)
+    # Noise in the games played: 2 x 0.5 x 40 = 40. Games missed one by one: 2 x 0.25 x 400
+    # = 200; missed together (both or neither): 0.25 x (2 x 20)^2 = 400; the mix is 0.7 x 200
+    # + 0.3 x 400 = 260. Plus the same 40 / 30 for the average.
+    assert outcomes.MISSED_GAMES_TOGETHER == 0.3
+    assert doubtful == pytest.approx(40.0 + 260.0 + 40.0 / 30.0)
     assert doubtful > certain
 
 
