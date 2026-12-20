@@ -49,6 +49,15 @@
   that had been called reported are now `placeholder` or `no_timetable`, none moved the
   other way. Neither type counts games; `returnScenarios` still shows what changes if the
   player does play.
+- `review_matchup` overcounted the scheduled games of a player who changed NBA teams. It
+  counted his current team's games in the week and, on top, every game he played, so a
+  player traded after the reviewed week showed 7 scheduled games in 7 days (his new team's 4
+  plus the 3 he played for his old one) and 4 "missed" (seen live 2026-12-20, twice on one
+  roster). That inflated the team's games missed, its expected totals and the games effect
+  of every category. A game played on a day the current team had none now marks him as
+  having been elsewhere: up to his last such game only the games he played count as
+  scheduled. The schedule is read through the latest scored day so a trade after the week
+  is seen too, and the player carries a `scheduleNote`.
 - `get_transactions` only returned the current day's moves: ESPN's `mTransactions2` answers
   for one scoring period per request (seen live 2026-11-29: an opponent's drop made the day
   before was missing until that day was asked for). Without `scoring_period` it now requests

@@ -1090,7 +1090,9 @@ async def review_matchup(
         - players (per team): slots by day ("UTIL x7", "BENCH x3, PG x4"), gamesScheduled /
           gamesPlayed / gamesMissed while starting, actual and expected totals, the perGame
           line used, pointsVsExpected, benchGamesPlayed / benchActual (games played on the
-          bench or IR, which did not count), and droppedStillInLineup
+          bench or IR, which did not count), droppedStillInLineup, and scheduleNote (set
+          for a player who changed NBA teams: games he missed for the earlier team are not
+          seen, so his gamesMissed can be too low)
         - notes: the categories that flipped, who missed games, the biggest scoring gaps and
           what the benches left unused
         - method: the arithmetic and its caveats in one paragraph

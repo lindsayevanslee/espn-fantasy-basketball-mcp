@@ -1130,6 +1130,9 @@ class ReviewPlayer(BaseModel):
     benchGamesPlayed: int | None = None  # games he played while on the bench or IR
     benchActual: dict[str, float] | None = None  # what those games would have added
     droppedStillInLineup: bool | None = None
+    # Set when he played on days his current NBA team had no game (a trade): before his last
+    # game for the earlier team, only the games he played count as scheduled
+    scheduleNote: str | None = None
 
 
 class ReviewTeam(BaseModel):
