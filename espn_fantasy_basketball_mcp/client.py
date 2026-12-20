@@ -1808,49 +1808,93 @@ class ESPNFantasyBasketballClient:
                 return text, return_date
         return None, None
 
-    @staticmethod
-    def _return_date_type(
-        report_item: dict[str, Any] | None, return_date: str | None
-    ) -> tuple[str | None, str | None]:
-        """Is ESPN's expected return date a reported timeline or its next-game placeholder?
+    # ESPN's note says in so many words that nobody knows when he is back
+    _NO_TIMETABLE = re.compile(
+        r"\b(?:without|no|not have|n't have)\s+(?:an?\s+|any\s+)?"
+        r"(?:(?:clear|firm|official|specific|set|definite|definitive)\s+)?"
+        r"(?:timetable|timeline|target date|return date)\b"
+        r"|\bindefinitely\b|\bout indefinite\b",
+        re.I,
+    )
+    # A stated timeline: a duration, a re-evaluation, surgery, the season, "until ..."
+    _TIMELINE = re.compile(
+        r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|few|several|couple of"
+        r"|multiple|another)(?:\s+more)?[\s-]+(?:days?|weeks?|months?)\b"
+        r"|\b(?:weeks|months)\b|\bweek-to-week\b"
+        r"|\bre-?evaluat|\bsurger|\bprocedure\b|\bunderwent\b|\bundergo"
+        r"|\bseason-ending\b|\b(?:rest|remainder|start) of the (?:regular )?season\b"
+        r"|\bmiss the \d{4}-\d{2} season\b|\bfor the season\b"
+        r"|\bat least\b(?!\s+(?:\w+\s+){0,3}games?\b)"
+        r"|\b(?:out|sidelined) (?:until|through)\b|\bextended (?:period|absence)\b"
+        r"|\ball-star break\b|\bexpected to return\b",
+        re.I,
+    )
+    _DAY_TO_DAY_STATUSES = (
+        "day-to-day",
+        "questionable",
+        "probable",
+        "doubtful",
+        "game time decision",
+    )
+    # A date this close to the report, with no timeline stated, is the game after the one he
+    # was ruled out of: NBA teams play again within one to four days.
+    _NEXT_GAME_DAYS = 4
 
-        For day-to-day players ESPN's injury report lists the team's next game as the return
-        date, which says nothing about how long the player is out. A note that mentions a
-        timeline (weeks, months, re-evaluation, surgery, the season) marks a real estimate.
+    @classmethod
+    def _return_date_type(
+        cls, report_item: dict[str, Any] | None, return_date: str | None
+    ) -> tuple[str | None, str | None]:
+        """What ESPN's expected return date is worth: (type, note).
+
+        - "no_timetable": the note says there is no timetable, so the date is not an estimate.
+        - "placeholder": the date is just the team's next game he has not been ruled out of.
+          ESPN marks these with details.fantasyStatus GTD (on a live report all 39 GTD entries
+          were dated the team's next game, among them a player out six weeks whose note said
+          "without a timetable") or a day-to-day status; a date within a few days of a report
+          that states no timeline is the same thing.
+        - "reported": the headline states a timeline, or ESPN lists a date well ahead.
+
+        Only the headline (shortComment) is read for a timeline. The long write-up nearly
+        always contains "week" or "season" in passing ("earlier in the week", "his first
+        outing of the season"), which used to turn placeholders into reported dates.
         """
         if not return_date:
             return None, None
         item = report_item or {}
-        text = " ".join(
-            str(item.get(k) or "") for k in ("shortComment", "longComment", "status")
-        ).lower()
-        timeline_words = (
-            "week",
-            "month",
-            "re-evaluat",
-            "reevaluat",
-            "season",
-            "surgery",
-            "indefinite",
-            "sidelined",
-            "at least",
-            "out until",
-        )
-        if any(w in text for w in timeline_words):
-            return "reported", "ESPN's note gives a timeline; the return date reflects it"
+        short = str(item.get("shortComment") or "")
+        long = str(item.get("longComment") or "")
+        if cls._NO_TIMETABLE.search(f"{short} {long}"):
+            return "no_timetable", (
+                "ESPN's note says there is no timetable for a return; the listed date is not "
+                "an estimate of when he plays"
+            )
+        details = item.get("details")
+        fantasy = (details.get("fantasyStatus") if isinstance(details, dict) else None) or {}
+        flag = str(fantasy.get("abbreviation") or "").upper() if isinstance(fantasy, dict) else ""
         status = str(item.get("status") or "").lower()
-        if status in ("day-to-day", "questionable", "probable", "doubtful", "game time decision"):
+        if flag == "GTD":
+            return "placeholder", (
+                "ESPN flags him a game-time decision: the listed date is the team's next game "
+                "he has not been ruled out of, not an estimate of when he plays"
+            )
+        if status in cls._DAY_TO_DAY_STATUSES:
             return "placeholder", (
                 "Day-to-day: ESPN lists the team's next game as the return date; it is not an "
                 "estimate of how long the player is out"
             )
+        if cls._TIMELINE.search(short or long):
+            return "reported", "ESPN's note gives a timeline; the return date reflects it"
         report_day = str(item.get("date") or "")[:10]
-        if len(report_day) == 10 and report_day <= return_date <= _plus_days(report_day, 3):
+        if len(report_day) == 10 and report_day <= return_date <= _plus_days(
+            report_day, cls._NEXT_GAME_DAYS
+        ):
             return "placeholder", (
-                "Return date is within three days of the report with no stated timeline; "
-                "treat it as the next game, not an estimate"
+                f"Return date is within {cls._NEXT_GAME_DAYS} days of the report with no "
+                "stated timeline; treat it as the next game, not an estimate"
             )
-        return "reported", "No timeline stated, but the date is well past the report"
+        return "reported", (
+            "No timeline stated in ESPN's note, but it lists a date well past the report"
+        )
 
     @staticmethod
     def _format_injury(item: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -2751,13 +2795,19 @@ class ESPNFantasyBasketballClient:
         matchup_period: int | None = None,
         basis: str = DEFAULT_BASIS,
         top: int = 3,
+        exclude_ids: list[int] | None = None,
     ) -> LineupOptimization:
-        """Rank every valid starting lineup by the matchup projection. See
-        analysis.optimize_lineup."""
+        """Rank every valid starting lineup by the matchup projection, never starting
+        `exclude_ids`. See analysis.optimize_lineup."""
         self._validate_positive_int(team_id, "team_id")
         if not isinstance(top, int) or isinstance(top, bool) or not 1 <= top <= 10:
             raise ValueError(f"top must be an integer from 1 to 10, got {top!r}")
-        return await optimize_lineup_impl(self, team_id, matchup_period, basis, top)
+        exclude_ids = list(exclude_ids or [])
+        for pid in exclude_ids:
+            self._validate_positive_int(pid, "exclude_id")
+        return await optimize_lineup_impl(
+            self, team_id, matchup_period, basis, top, exclude_ids=exclude_ids
+        )
 
     async def roster_entries_for_players(self, player_ids: list[int]) -> list[RosterEntry]:
         """Build roster entries (bench slot) for arbitrary players, e.g. free agents to add.

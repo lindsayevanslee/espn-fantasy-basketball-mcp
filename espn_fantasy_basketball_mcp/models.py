@@ -239,7 +239,8 @@ class ReturnScenario(BaseModel):
     playerName: str
     side: str  # "you" or "opponent"
     returnDate: str | None = None
-    returnDateType: str | None = None  # "placeholder" (ESPN's next-game date), "reported", ...
+    # "placeholder" (ESPN's next-game date), "no_timetable" (ESPN's note says so), "reported"
+    returnDateType: str | None = None
     gamesAssumed: float  # games he plays in this scenario that the projection does not count
     projectedRecord: str  # "W-L-T" for you in this scenario
     expectedCategoryWins: float
@@ -522,7 +523,12 @@ class StreamerOption(BaseModel):
     proTeam: str | None = None
     position: str | None = None
     percentOwned: float | None = None
-    availability: str | None = None  # ACTIVE, DAY_TO_DAY, OUT, ...
+    availability: str | None = None  # ACTIVE, DAY_TO_DAY, OUT, ... (health, not the pool)
+    # Where he is in the player pool: FREEAGENT (can be added now), WAIVERS (the add is a
+    # claim that processes at waiverProcessDateISO, in waiver order) or ONTEAM (rostered)
+    availabilityStatus: str | None = None
+    waiverProcessDateISO: str | None = None
+    availabilityNote: str | None = None  # the same in words, plus any games the wait costs
     gamesThisPeriod: int = 0  # scheduled games not yet played in the matchup period
     expectedGames: float = 0.0  # discounted by availability
     gamesInProjection: float = 0.0  # 0 if he would sit on the bench under a weekly lock
@@ -599,6 +605,7 @@ class LineupOptimization(BaseModel):
     options: list[LineupOption] = []
     lineupsEvaluated: int
     fixedPlayers: list[str] = []  # locked in (or out of) the lineup for this period
+    excludedPlayers: list[str] = []  # "Name (id)" the caller asked never to start
     scoring: str
     searchNote: str | None = None
     notes: list[str] = []
@@ -651,9 +658,14 @@ class Player(BaseModel):
     # "Knee - Sprain (left); expected return 2026-11-10. Williams (knee) is out Tuesday."
     injuryDetails: str | None = None
     injuryReturnDate: str | None = None  # YYYY-MM-DD when ESPN lists an expected return
-    # "reported": ESPN's note gives a timeline (weeks, re-evaluation, surgery, season).
-    # "placeholder": ESPN lists the team's next game for a day-to-day player, which says
-    # nothing about how long he is actually out. None when there is no return date.
+    # "reported": ESPN's headline gives a timeline (weeks, re-evaluation, surgery, season),
+    # or it lists a date well past the report.
+    # "placeholder": the date is only the team's next game he has not been ruled out of
+    # (ESPN's game-time-decision flag, a day-to-day status, or a date within days of a report
+    # with no timeline), which says nothing about how long he is actually out.
+    # "no_timetable": ESPN's own note says there is no timetable, whatever date it lists.
+    # Projections count an OUT player's games only from a "reported" date.
+    # None when there is no return date.
     injuryReturnDateType: str | None = None
     injuryReturnDateNote: str | None = None
     # Set when injuryStatus (ESPN fantasy's code) and injuryDetails (ESPN's NBA injury report)

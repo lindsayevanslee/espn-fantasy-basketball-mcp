@@ -127,13 +127,15 @@ async def _rank(
     drop_id: int | None = 102,
     candidate_ids: list[int] | None = None,
     illegal: tuple[int, ...] = (),
+    pool: dict[int, dict] | None = None,
     **kwargs,
 ) -> tuple[StreamerRanking, dict[str, AsyncMock]]:
     """rank_streamers for next week in a points-only league, every fetch mocked.
 
     My team: 101 starts at PG (5 points a game), 102 is on the bench. Opponent: 201, 20 a
     game. Free agents: 301 (25 a game), 302 (10 a game), 303 (30 a game but listed OUT).
-    Everyone has three games.
+    Everyone has three games. `pool` sets player fields on a free agent, e.g.
+    {302: {"availabilityStatus": "WAIVERS"}}.
     """
     monkeypatch.setenv("MY_TIMEZONE", "UTC")
     client = ESPNFantasyBasketballClient(league_id=12345, year=2027)
@@ -156,6 +158,8 @@ async def _rank(
         302: _entry(302, SLOT_BENCH),
         303: _entry(303, SLOT_BENCH, injury="OUT"),
     }
+    for pid, fields in (pool or {}).items():
+        free_agents[pid] = _with(free_agents[pid], **fields)
 
     async def fake_stats(player_ids, timeframe):
         source = season_points if timeframe == "season" else points

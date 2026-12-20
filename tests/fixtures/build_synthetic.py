@@ -949,6 +949,8 @@ def injury(
                 "href": f"https://www.espn.com/nba/player/_/id/{athlete_id}/x",
             }
         ]
+    day_to_day = status == "Day-To-Day"
+    flag = "GTD" if day_to_day else "OUT"
     return {
         "id": str(900000 + athlete_id),
         "longComment": long_,
@@ -957,14 +959,17 @@ def injury(
         "date": "2026-10-30T17:35Z",
         "athlete": athlete,
         "source": {"id": "1", "description": "manual"},
+        # type and details.fantasyStatus as recorded live on 2026-12-20. fantasyStatus is GTD
+        # when returnDate is only the team's next game he has not been ruled out of (also
+        # seen beside status "Out"), OUT when he is ruled out before it, OFS for the season.
         "type": {
-            "id": "1",
-            "name": f"INJURY_STATUS_{status.upper().replace('-', '_')}",
+            "id": "6" if day_to_day else "4",
+            "name": "INJURY_STATUS_DAYTODAY" if day_to_day else "INJURY_STATUS_OUT",
             "description": status.lower(),
-            "abbreviation": status[0],
+            "abbreviation": "DD" if day_to_day else "O",
         },
         "details": {
-            "fantasyStatus": {"description": status.upper(), "abbreviation": status[0]},
+            "fantasyStatus": {"description": flag, "abbreviation": flag},
             "type": body,
             "location": "Leg",
             **({"detail": detail} if detail else {}),  # live payloads omit this key

@@ -12,7 +12,20 @@
   (slots by day, actual and expected totals, games played on the bench that did not count).
   Answers "why was the projection off" with data instead of estimates.
 
+- `optimize_lineup(exclude_ids=[...])`: the best lineup without a player. An excluded player
+  is never given a starting slot, not even to fill an empty one, so every option is a full
+  projection without him. `currentIsBest` is false when the current lineup starts him, the
+  notes compare the current lineup with the best one without him, and `excludedPlayers`
+  echoes the names. A player whose starting slot ESPN has already locked cannot be benched;
+  the notes say so. (Reported live 2026-12-20: there was no tool-verified lineup without a
+  player the user did not expect back.)
+- `rank_streamers` options say where the player is in the pool: `availabilityStatus`
+  (`FREEAGENT`, `WAIVERS` or `ONTEAM`), `waiverProcessDateISO` and `availabilityNote`. The
+  notes name the options that are waiver claims, and say so when ESPN gave no status.
+
 ### Changed
+- A streamer on waivers is no longer credited with games before his claim processes: those
+  games are left out of his projection, and `availabilityNote` says how many.
 - The default `basis` of `analyze_matchup`, `simulate_roster_move`, `optimize_lineup` and
   `rank_streamers` is now `blend` instead of `projections`. ESPN's rest-of-season projections
   alone ran 10-13% above what the same players had actually averaged (the starters on both
@@ -22,6 +35,20 @@
   returning player's line halfway to nothing. Players with 10+ games are unchanged.
 
 ### Fixed
+- A player out for weeks with "no timetable" could be projected to play from ESPN's listed
+  return date. The date was called a reported timeline whenever the long write-up contained
+  a word like "week" or "season" ("cleared for individual work earlier in the week"), which
+  nearly every write-up does; on 2026-12-20 that made the optimizer start a player whose
+  note read "remains without a timetable for a return", while a similar player was correctly
+  called a placeholder. `injuryReturnDateType` is now decided from ESPN's structured fields
+  first: a note saying there is no timetable (or "out indefinitely") gives the new type
+  `no_timetable`; ESPN's game-time-decision flag (`details.fantasyStatus` GTD, which on that
+  day's report marked exactly the 39 entries dated the team's next game) or a day-to-day
+  status gives `placeholder`; only a timeline in the headline, or a date well past the
+  report, gives `reported`. Checked against all 114 entries of that day's report: 29 dates
+  that had been called reported are now `placeholder` or `no_timetable`, none moved the
+  other way. Neither type counts games; `returnScenarios` still shows what changes if the
+  player does play.
 - `get_transactions` only returned the current day's moves: ESPN's `mTransactions2` answers
   for one scoring period per request (seen live 2026-11-29: an opponent's drop made the day
   before was missing until that day was asked for). Without `scoring_period` it now requests

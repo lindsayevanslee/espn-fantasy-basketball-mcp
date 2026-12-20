@@ -979,7 +979,9 @@ async def analyze_matchup(
           per-game numbers behind it.
         - projectionMethod: how the projections are built (per-game averages x expected
           remaining games; a point estimate, with the range in outcomeRange). An OUT player with a reported return date
-          inside the window keeps the games on and after that date. In a weekly-lock league
+          inside the window keeps the games on and after that date; injuryReturnDateType says
+          whether a date is "reported", a next-game "placeholder" or comes with "no_timetable",
+          and only a reported one counts. In a weekly-lock league
           only starting slots count: bench players' games never reach the score, so they are
           listed under benchPlayersNotCounted and each player carries gamesInProjection /
           countsInProjection next to expectedGames (what he would play if started)
@@ -1019,8 +1021,9 @@ async def analyze_matchup(
           probability) or one result per matchup ("matchups")
         - outcomeRange.returnScenarios: for each player on either team listed OUT with a
           return date inside the window whose games the projection does not count (ESPN's
-          next-game placeholder, or a date already passed), the record, expected category
-          wins and matchup win probability if he plays from that date. Also in strategyNotes
+          next-game placeholder, a date whose note says there is no timetable, or a date
+          already passed), the record, expected category wins and matchup win probability if
+          he plays from that date. Also in strategyNotes
         - lowerIsBetter: true for turnovers (the lower total wins); currentLead and
           projectedLead are flipped for such a category so that positive is always good
         - strategyNotes: Strategic recommendations
@@ -1300,6 +1303,7 @@ async def optimize_lineup(
     matchup_period: int | None = None,
     basis: str = "blend",
     top: int = 3,
+    exclude_ids: list[int] | None = None,
     league_id: int | None = None,
     year: int | None = None,
 ) -> dict:
@@ -1316,21 +1320,29 @@ async def optimize_lineup(
     for Y (1 game)"). In a daily-lock league the lineup does not change the projection and
     the current lineup is returned with a note.
 
+    To get the best lineup WITHOUT a player (you expect him to sit, or do not trust his
+    return date), pass his ID in exclude_ids: he is never given a starting slot, not even to
+    fill an empty one, and every option is a full projection without him. A player whose
+    starting slot ESPN has already locked cannot be benched; the notes say so.
+
     Args:
         team_id: Your team ID (optional, uses ESPN_TEAM_ID env var)
         matchup_period: Matchup period to optimise for (optional, defaults to the next one,
             like analyze_matchup; pass the current period for this week)
         basis: blend (default), projections, season, last_7, last_15 or last_30
         top: How many lineups to return, best first (1-10, default 3)
+        exclude_ids: ESPN player IDs on your roster that must not start (optional; use
+            search_players for IDs)
         league_id: ESPN Fantasy Basketball league ID (optional, uses ESPN_LEAGUE_ID env var)
         year: ESPN season ID, the year the season ends in (optional)
 
     Returns:
-        Dictionary with currentProjectedRecord, currentLineup, currentIsBest, options (rank,
-        projectedRecord, score, matchupWinProbability and expectedCategoryWins (estimates,
-        not used for ranking), categoriesWon/Lost, closeCategories, expectedGames, lineup,
-        bench, changes, isCurrent), lineupsEvaluated, fixedPlayers, scoring, searchNote (when
-        the search was limited), notes and projectionMethod.
+        Dictionary with currentProjectedRecord, currentLineup, currentIsBest (false when the
+        current lineup starts an excluded player), options (rank, projectedRecord, score,
+        matchupWinProbability and expectedCategoryWins (estimates, not used for ranking),
+        categoriesWon/Lost, closeCategories, expectedGames, lineup, bench, changes,
+        isCurrent), lineupsEvaluated, fixedPlayers, excludedPlayers, scoring, searchNote
+        (when the search was limited), notes and projectionMethod.
     """
     league_id, year, espn_s2, swid = _get_espn_credentials(league_id, year)
     team_id = _get_team_id(team_id)
@@ -1341,8 +1353,9 @@ async def optimize_lineup(
     if matchup_period is not None:
         matchup_period = int(matchup_period) if isinstance(matchup_period, str) else matchup_period
     top = int(top) if isinstance(top, str) else top
+    excluded = _coerce_player_ids(exclude_ids) if exclude_ids else []
     client = ESPNFantasyBasketballClient(league_id, year, espn_s2, swid)
-    result = await client.optimize_lineup(team_id, matchup_period, basis, top)
+    result = await client.optimize_lineup(team_id, matchup_period, basis, top, exclude_ids=excluded)
     return _dump(result)
 
 
