@@ -1268,8 +1268,12 @@ async def rank_streamers(
         Dictionary with dropped, rankedBy, baselineProjectedRecord,
         baselineExpectedCategoryWins, baselineMatchupWinProbability, candidatesConsidered,
         notes, projectionMethod and options, best first. Each option has playerId,
-        playerName, proTeam, position, percentOwned, availability, gamesThisPeriod (scheduled
-        games left in the period), expectedGames, gamesInProjection (0 if he would sit on the
+        playerName, proTeam, position, percentOwned, availability (his health),
+        availabilityStatus (FREEAGENT: can be added now; WAIVERS: the add is a claim that goes
+        by waiver order; ONTEAM: on another fantasy team), waiverProcessDateISO (when a waiver
+        claim would process), availabilityNote, gamesThisPeriod (scheduled games left in the
+        period), expectedGames (for a player on waivers, games before the claim processes are
+        not counted), gamesInProjection (0 if he would sit on the
         bench under a weekly lock), placement, projectedRecord, expectedCategoryWins and
         matchupWinProbability with their deltas against your roster as it is,
         categoriesFlipped, winProbabilityChanges (per category, when it moves 3 points or
