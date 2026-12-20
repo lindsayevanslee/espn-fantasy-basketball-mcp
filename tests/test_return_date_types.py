@@ -25,6 +25,9 @@ from tests.test_matchup_analysis import TODAY, _day
 from tests.test_outcome_range import _analyze, _category
 from tests.test_streamers_and_scenarios import PG, _with_opponent
 
+# Hand arithmetic here is in whole games; tests/test_game_played_rate.py covers the real rate
+pytestmark = pytest.mark.usefixtures("every_game_played")
+
 classify = ESPNFantasyBasketballClient._return_date_type
 
 

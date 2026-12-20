@@ -241,7 +241,7 @@ class ReturnScenario(BaseModel):
     returnDate: str | None = None
     # "placeholder" (ESPN's next-game date), "no_timetable" (ESPN's note says so), "reported"
     returnDateType: str | None = None
-    gamesAssumed: float  # games he plays in this scenario that the projection does not count
+    gamesAssumed: float  # expected games this scenario adds to the projection
     projectedRecord: str  # "W-L-T" for you in this scenario
     expectedCategoryWins: float
     matchupWinProbability: float
@@ -289,8 +289,9 @@ class PlayerRecommendation(BaseModel):
     availability: str | None = (
         None  # ACTIVE, DAY_TO_DAY, QUESTIONABLE, DOUBTFUL, OUT, SUSPENDED, IR, FA
     )
-    # gamesRemaining discounted by availability: the games this player is expected to PLAY,
-    # whatever slot he is in. An OUT player with a reported return date inside the window
+    # gamesRemaining discounted by availability and by the share of scheduled games a player
+    # who is not ruled out actually plays: the games this player is expected to PLAY,
+    # whatever slot he is in (3.68 for 4 scheduled games). An OUT player with a reported return date inside the window
     # keeps the games on and after that date.
     expectedGames: float | None = None
     # The games the projection actually counted for him. Equal to expectedGames when his slot
@@ -384,15 +385,17 @@ class MatchupAnalysis(BaseModel):
     # Additional context
     yourGamesRemaining: int | None = None  # Scheduled games not yet played, all rostered players
     opponentGamesRemaining: int | None = None
-    # Games remaining discounted by availability (OUT, IR, FA...) and, in a weekly-lock
-    # league, by slot: bench players' games never reach the score, so they are not counted.
+    # Games remaining discounted by availability (OUT, IR, FA...), by the share of scheduled
+    # games a player who is not ruled out actually plays (see projectionMethod) and, in a
+    # weekly-lock league, by slot: bench players' games never reach the score.
     yourExpectedGames: float | None = None
     opponentExpectedGames: float | None = None
-    # Why expected games are below games remaining: one line per discounted player
+    # Why expected games are below games remaining: one line per player discounted for a
+    # reason of his own, one for everyone else, then the arithmetic
     expectedGamesBreakdown: list[str] = []
     opponentExpectedGamesBreakdown: list[str] = []
     # Weekly-lock leagues only: your bench players with games left that the projection does
-    # not count ("Name: 3 playable game(s)"), so a swap can be weighed before the lock.
+    # not count ("Name: 2.76 playable game(s)"), so a swap can be weighed before the lock.
     benchPlayersNotCounted: list[str] = []
     # The projection re-run on the alternate basis (projections <-> season) and where the two
     # disagree, one line per category ("steals: projections say win (close, lead 1.2); season

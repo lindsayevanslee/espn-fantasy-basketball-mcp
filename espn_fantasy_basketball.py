@@ -13,7 +13,6 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ContentBlock
 from pydantic import BaseModel
 
-from espn_fantasy_basketball_mcp.backtest import REFERENCE_BASIS, collect_league_data, run_backtest
 from espn_fantasy_basketball_mcp.client import ESPNFantasyBasketballClient
 from espn_fantasy_basketball_mcp.review import review_matchup as review_matchup_impl
 
@@ -979,7 +978,10 @@ async def analyze_matchup(
           already projected lost by a wide margin is not penalised. Each reasoning carries the
           per-game numbers behind it.
         - projectionMethod: how the projections are built (per-game averages x expected
-          remaining games; a point estimate, with the range in outcomeRange). An OUT player with a reported return date
+          remaining games; a point estimate, with the range in outcomeRange). A scheduled
+          game of a player who is not ruled out counts as 0.92 of a game (the share starters
+          really played over finished weeks), so expectedGames is 3.68 for 4 scheduled games,
+          not 4; quote it as "about 3.7 expected games", not as a missed game. An OUT player with a reported return date
           inside the window keeps the games on and after that date; injuryReturnDateType says
           whether a date is "reported", a next-game "placeholder" or comes with "no_timetable",
           and only a reported one counts. In a weekly-lock league
@@ -987,8 +989,9 @@ async def analyze_matchup(
           listed under benchPlayersNotCounted and each player carries gamesInProjection /
           countsInProjection next to expectedGames (what he would play if started)
         - yourGamesRemaining / yourExpectedGames and expectedGamesBreakdown: scheduled games
-          not yet played, the counted figure, and one line per discounted player explaining
-          the gap (same for the opponent)
+          not yet played, the counted figure, and the gap explained: one line per player
+          discounted for a reason of his own, one for everyone else (the 0.92 above), and
+          the arithmetic (same for the opponent)
         - opponentPlayers: the opponent's roster as the projection sees it (games remaining,
           availability, injury detail, projected per-game numbers)
         - per-game lines (basisPerGame, seasonPerGame, projectedPerGame) carry made/attempted
@@ -1110,93 +1113,6 @@ async def review_matchup(
     client = ESPNFantasyBasketballClient(league_id, year, espn_s2, swid)
     review = await review_matchup_impl(client, team_id, matchup_period, basis)
     return _dump(review)
-
-
-@mcp.tool()
-async def backtest_projections(
-    matchup_periods: list[int] | None = None,
-    bases: list[str] | None = None,
-    universes: list[str] | None = None,
-    games_factor: float = 1.0,
-    reshuffles: int = 10,
-    detail: bool = False,
-    league_id: int | None = None,
-    year: int | None = None,
-) -> dict:
-    """How accurate have the matchup projections been? Replays every finished matchup week
-    for EVERY team in the league and scores the projection against what happened. Use it for
-    "how good are these projections", "which basis should I trust" and "are the win
-    probabilities honest".
-
-    For each finished week it rebuilds each player's per-game line from his games BEFORE that
-    week (never today's averages), projects every team from the lineup it really started (line
-    x the games his NBA team played on his starting days), and compares with the box scores.
-    The whole league is used, not just your matchups: the real pairings ("league"), every
-    pair of teams each week ("allPlay"), and hypothetical teams made by dealing each week's
-    started players at random ("shuffled"). Read-only. It makes roughly one ESPN request per
-    day of the season so far, so expect it to take a while; call it once, not per question.
-
-    Args:
-        matchup_periods: Only these matchup periods (optional; default: every finished one)
-        bases: Per-game bases to test (optional; default: all). Rebuilt as of each week:
-            season, last_7, last_15, last_30, prior_season (last season's average),
-            season_shrunk (season to date pulled toward last season's). Hindsight, shown for
-            reference only: projections and blend, which need ESPN's projection and only
-            today's exists. season is always included as the yardstick
-        universes: league, allPlay, shuffled (optional; default: all three)
-        games_factor: Count each scheduled game as this share of a game (default 1.0: every
-            starter plays every game, which is what analyze_matchup assumes for a healthy
-            player). Try the gamesPlayedRate a first run reports to see how much of the
-            overconfidence is games missed
-        reshuffles: How many times each week's players are dealt into hypothetical teams
-            (1-25, default 10)
-        detail: Include the per-category table for every basis, not just season (default
-            false; the full table is large)
-        league_id: ESPN Fantasy Basketball league ID (optional, uses ESPN_LEAGUE_ID env var)
-        year: ESPN season ID, the year the season ends in (optional)
-
-    Returns:
-        Dictionary with season, source, matchupPeriods, categories, gamesFactor, notes,
-        method, reconciliation (box scores against ESPN's own matchup scores: the check
-        that the lineups and logs were read correctly) and universes. Each universe has
-        matchups, teamWeeks, gamesScheduled / gamesPlayed / gamesPlayedRate for starters,
-        weeks (per matchup period: accuracy by basis) and bases. Each basis has
-        categoryCalls / categoryCallsCorrect / categoryAccuracy with accuracyRange (a 90%
-        range from resampling whole weeks), accuracyVsSeason with its range (a range that
-        excludes 0 is a real difference), brierScore (lower is better; 0.25 is a coin flip),
-        calibration (what the win probability said against how often it came true),
-        matchupAccuracy, meanAbsCategoryWinError, intervalCoverage (share of team totals
-        inside the 80% range; 0.80 is the target), playerWeeksOnFallback /
-        playerWeeksWithoutLine, hindsight, and categories (accuracy, actualOverProjected,
-        perGameActualOverLine, intervalCoverage per category).
-    """
-    league_id, year, espn_s2, swid = _get_espn_credentials(league_id, year)
-    if not 1 <= int(reshuffles) <= 25:
-        raise ValueError("reshuffles must be between 1 and 25")
-    periods: list[int] | None = None
-    if matchup_periods:
-        try:
-            periods = [int(p) for p in matchup_periods]
-        except (TypeError, ValueError) as e:
-            raise ValueError(
-                f"Invalid matchup_periods {matchup_periods!r}: must be integers"
-            ) from e
-
-    client = ESPNFantasyBasketballClient(league_id, year, espn_s2, swid)
-    data = await collect_league_data(client, periods)
-    report = run_backtest(
-        data,
-        bases=bases or None,
-        universes=universes or None,
-        games_factor=float(games_factor),
-        reshuffles=int(reshuffles),
-    )
-    if not detail:
-        for universe in report.universes:
-            for basis in universe.bases:
-                if basis.basis != REFERENCE_BASIS:
-                    basis.categories = []
-    return _dump(report)
 
 
 @mcp.tool()

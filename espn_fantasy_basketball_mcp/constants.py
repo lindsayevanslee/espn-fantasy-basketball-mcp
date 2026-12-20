@@ -127,6 +127,14 @@ def normalize_nba_abbrev(nba_abbrev: str) -> str:
     return ABBREV_ALIASES.get(code, code)
 
 
+# Share of his NBA team's games a player who is not ruled out really plays. Starters miss
+# games nobody could have listed in advance (rest, a knock picked up mid-week, illness).
+# Measured with scripts/backtest.py on 2026-12-20: 0.89-0.91 for hypothetical teams of the
+# most-played NBA players who had just played (2,165 scheduled games), and 0.94 for this
+# league's opponents' starters over eight weeks (236 of 250). Counting every game as played
+# made projected totals run about 10% high and the 80% ranges hold only 69% of the time.
+GAME_PLAYED_RATE = 0.92
+
 # Share of remaining games a player is expected to play, by ESPN injury status.
 AVAILABILITY_FACTORS: dict[str, float] = {
     "ACTIVE": 1.0,

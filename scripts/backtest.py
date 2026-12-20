@@ -10,7 +10,7 @@ Usage (from the repository root):
     uv run python scripts/backtest.py                  # your league (real lineups)
     uv run python scripts/backtest.py --public         # no login: hypothetical teams
     uv run python scripts/backtest.py --save data.json # keep what was fetched
-    uv run python scripts/backtest.py --load data.json --games-factor 0.93
+    uv run python scripts/backtest.py --load data.json --games-factor 1.0
 
 League mode takes credentials from the environment (ESPN_LEAGUE_ID, ESPN_S2, ESPN_SWID, and
 optionally ESPN_YEAR) and falls back to this server's entry in your Claude Desktop config,
@@ -45,6 +45,7 @@ from espn_fantasy_basketball_mcp.backtest import (  # noqa: E402
     run_backtest,
 )
 from espn_fantasy_basketball_mcp.client import ESPNFantasyBasketballClient  # noqa: E402
+from espn_fantasy_basketball_mcp.constants import GAME_PLAYED_RATE  # noqa: E402
 from espn_fantasy_basketball_mcp.models import BacktestReport  # noqa: E402
 
 
@@ -161,7 +162,13 @@ def main() -> int:
     parser.add_argument("--periods", type=int, nargs="+", help="only these matchup periods")
     parser.add_argument("--bases", nargs="+", choices=BASES, help="bases to test")
     parser.add_argument("--universes", nargs="+", choices=UNIVERSES)
-    parser.add_argument("--games-factor", type=float, default=1.0)
+    parser.add_argument(
+        "--games-factor",
+        type=float,
+        default=GAME_PLAYED_RATE,
+        help="share of a game each scheduled game counts as (default: the live tool's rate; "
+        "1.0 is the tool before that rate existed)",
+    )
     parser.add_argument("--reshuffles", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--pool", type=int, default=300, help="--public: players to fetch")

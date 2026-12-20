@@ -17,8 +17,8 @@ from typing import Any
 
 import pytest
 
-from espn_fantasy_basketball import backtest_projections as backtest_tool
 from espn_fantasy_basketball_mcp import backtest as bt
+from espn_fantasy_basketball_mcp import outcomes
 from espn_fantasy_basketball_mcp.analysis import _blend
 from espn_fantasy_basketball_mcp.backtest import (
     BacktestData,
@@ -127,7 +127,7 @@ def test_the_hindsight_blend_is_the_live_tools_blend():
 # ---------------------------------------------------------------- one team, one week
 def test_games_he_sat_out_are_scheduled_and_days_off_are_not():
     games = {1: {p: game(10) for p in range(1, 8)} | {8: game(30), 9: None, 11: game(20)}}
-    engine = Engine(league(games, {}, {2: (8, 14)}))
+    engine = Engine(league(games, {}, {2: (8, 14)}), games_factor=1.0)
     week = [PlayerWeek(1, (8, 9, 10, 11))]  # day 10: his team did not play
     actual = engine.actual(week)
     assert (actual.scheduled, actual.played, actual.totals["points"]) == (3, 2, 50)
@@ -141,7 +141,7 @@ def test_games_he_sat_out_are_scheduled_and_days_off_are_not():
 
 def test_fallbacks_and_missing_lines_are_counted():
     games = {1: {8: game(30)}, 2: {1: game(10), 8: game(10)}}
-    engine = Engine(league(games, {}, {2: (8, 14)}))
+    engine = Engine(league(games, {}, {2: (8, 14)}), games_factor=1.0)
     forecast = engine.forecast("last_7", [PlayerWeek(1, (8,)), PlayerWeek(2, (8,))], start=8)
     assert forecast.player_weeks == 2
     assert forecast.missing == 1, "player 1 has no game before the week: projected as zero"
@@ -155,7 +155,7 @@ def test_the_games_factor_scales_the_projection_and_widens_it():
     games = {1: {p: game(10 + p % 3) for p in range(1, 15)} | {15: game(10), 16: game(10)}}
     data = league(games, {}, {3: (15, 21)})
     week = [PlayerWeek(1, (15, 16))]
-    full = Engine(data).forecast("season", week, start=15)
+    full = Engine(data, games_factor=1.0).forecast("season", week, start=15)
     part = Engine(data, games_factor=0.5).forecast("season", week, start=15)
     assert part.totals["points"] == pytest.approx(full.totals["points"] / 2)
     # two coin-flip games are less certain than two sure ones, though they add up to less
@@ -205,7 +205,7 @@ def small_league(weeks: int = 3) -> BacktestData:
 
 
 def test_every_universe_counts_its_matchups_and_a_sure_thing_is_always_right():
-    report = run_backtest(small_league(), reshuffles=5)
+    report = run_backtest(small_league(), reshuffles=5, games_factor=1.0)
     assert report.matchupPeriods == [1, 2, 3] and report.source == "league"
     by_name = {u.name: u for u in report.universes}
     assert [u.name for u in report.universes] == ["league", "allPlay", "shuffled"]
@@ -262,7 +262,7 @@ def test_missed_games_show_up_as_a_low_played_rate_not_as_a_per_game_miss():
     for pid in (1, 2, 3, 4):  # everybody sits out one game in four from day 8 on
         for period in range(8, 29, 4):
             data.games[pid][period] = None
-    report = run_backtest(data, universes=["league"])
+    report = run_backtest(data, universes=["league"], games_factor=1.0)
     universe = report.universes[0]
     assert universe.gamesScheduled == 84 and universe.gamesPlayed == 60
     points = universe.bases[0].categories[0]
@@ -312,12 +312,16 @@ def _poisson(rng: random.Random, mean: float) -> float:
         k += 1
 
 
-def simulated_league(miss: float = 0.0, weeks: int = 14, seed: int = 7) -> BacktestData:
+def simulated_league(
+    miss: float = 0.0, weeks: int = 14, seed: int = 7, together: float = 0.0
+) -> BacktestData:
     """Eight teams of six whose box scores are Poisson draws around fixed means.
 
     That is the world the range of outcomes assumes (rebounds, assists and steals are close
     to Poisson in the league-typical figures), so its probabilities should come true here.
-    With `miss`, each game is sat out with that probability and nothing warns of it.
+    With `miss`, each game is sat out with that probability and nothing warns of it. With
+    `together`, that share of player-weeks is all or nothing: he sits the whole week with
+    probability `miss`, or plays all of it. The rest are missed one game at a time.
     """
     rng = random.Random(seed)
     stats = ("rebounds", "assists", "steals")
@@ -326,8 +330,13 @@ def simulated_league(miss: float = 0.0, weeks: int = 14, seed: int = 7) -> Backt
     games: dict[int, dict[int, dict[str, float] | None]] = {}
     for pid, mean in means.items():
         games[pid] = {}
+        whole_week: dict[int, bool | None] = {}  # week -> sits it all, plays it all, or None
         for period in range(1 + pid % 2, days + 1, 2):  # a game every other day
-            sat = rng.random() < miss
+            week = (period - 1) // 7
+            if week not in whole_week:
+                whole_week[week] = rng.random() < miss if rng.random() < together else None
+            fate = whole_week[week]
+            sat = rng.random() < miss if fate is None else fate
             games[pid][period] = None if sat else game(**{s: _poisson(rng, mean[s]) for s in stats})
     windows = {w: (7 * (w + 3) + 1, 7 * (w + 3) + 7) for w in range(1, weeks + 1)}
     lineups = {
@@ -341,7 +350,9 @@ def simulated_league(miss: float = 0.0, weeks: int = 14, seed: int = 7) -> Backt
 
 
 def test_in_a_world_that_matches_the_model_the_probabilities_come_true():
-    report = run_backtest(simulated_league(), universes=["allPlay"], bases=["season"])
+    report = run_backtest(
+        simulated_league(), universes=["allPlay"], bases=["season"], games_factor=1.0
+    )
     season = report.universes[0].bases[0]
     assert season.categoryCalls > 1000
     assert 0.74 <= season.intervalCoverage <= 0.88, "80% ranges should hold about 80%"
@@ -355,9 +366,10 @@ def test_in_a_world_that_matches_the_model_the_probabilities_come_true():
 
 def test_unannounced_missed_games_make_the_ranges_too_narrow_and_the_factor_repairs_it():
     data = simulated_league(miss=0.15)
-    plain = run_backtest(data, universes=["allPlay"], bases=["season"]).universes[0]
+    every_game = {"universes": ["allPlay"], "bases": ["season"], "games_factor": 1.0}
+    plain = run_backtest(data, **every_game).universes[0]
     assert plain.gamesPlayedRate == pytest.approx(0.85, abs=0.02)
-    honest = run_backtest(simulated_league(), universes=["allPlay"], bases=["season"])
+    honest = run_backtest(simulated_league(), **every_game)
     assert plain.bases[0].intervalCoverage < honest.universes[0].bases[0].intervalCoverage - 0.1
     assert plain.bases[0].categories[0].actualOverProjected == pytest.approx(0.85, abs=0.03)
     assert plain.bases[0].categories[0].perGameActualOverLine == pytest.approx(1.0, abs=0.03)
@@ -368,6 +380,24 @@ def test_unannounced_missed_games_make_the_ranges_too_narrow_and_the_factor_repa
     assert repaired.bases[0].categoryAccuracy == pytest.approx(
         plain.bases[0].categoryAccuracy, abs=0.01
     ), "a flat discount on both teams does not change who is ahead"
+
+
+@pytest.mark.parametrize("together", [0.0, 1.0])
+def test_the_ranges_hold_whether_games_are_missed_one_by_one_or_in_runs(monkeypatch, together):
+    # A world where one game in five is missed, either each on its own or a whole week at a
+    # time. Told which world it is in, the model's 80% ranges hold about 80% of results.
+    data = simulated_league(miss=0.2, together=together, weeks=20)
+    run = {"universes": ["allPlay"], "bases": ["season"], "games_factor": 0.8}
+    monkeypatch.setattr(outcomes, "MISSED_GAMES_TOGETHER", together)
+    told = run_backtest(data, **run).universes[0]
+    assert told.gamesPlayedRate == pytest.approx(0.8, abs=0.03)
+    assert 0.74 <= told.bases[0].intervalCoverage <= 0.88
+    assert told.bases[0].categories[0].actualOverProjected == pytest.approx(1.0, abs=0.04)
+    if together:
+        # and treating a world of whole weeks missed as coin flips leaves them too narrow
+        monkeypatch.setattr(outcomes, "MISSED_GAMES_TOGETHER", 0.0)
+        untold = run_backtest(data, **run).universes[0]
+        assert untold.bases[0].intervalCoverage < told.bases[0].intervalCoverage - 0.08
 
 
 # ----------------------------------------------- the odds are the live tool's own
@@ -637,26 +667,6 @@ async def test_the_league_is_collected_from_lineups_matchups_and_game_logs(espn)
     assert any("first matchup period has no games before it" in n for n in report.notes)
     unfinished = await collect_league_data(client, [2])  # still being played
     assert unfinished.windows == {} and unfinished.games == {} and unfinished.lineups == {}
-
-
-async def test_the_tool_reports_the_league_and_trims_the_detail(espn):
-    add_game_logs(espn, {1001: [box(2, pts=20), box(4, pts=30)], 2001: [box(2, pts=10)]})
-    result = await backtest_tool(matchup_periods=["1"], reshuffles=2)
-    assert result["season"] == YEAR and result["matchupPeriods"] == [1]
-    assert [u["name"] for u in result["universes"]] == ["league", "allPlay", "shuffled"]
-    bases = result["universes"][0]["bases"]
-    assert bases[0]["basis"] == "season" and bases[0]["categories"]
-    assert all(not b["categories"] for b in bases[1:]), "per-category rows only on request"
-    assert {"method", "reconciliation", "notes", "gamesFactor"} <= set(result)
-    full = await backtest_tool(bases=["last_7"], universes=["league"], detail=True)
-    assert [b["basis"] for b in full["universes"][0]["bases"]] == ["season", "last_7"]
-    assert full["universes"][0]["bases"][1]["categories"]
-    with pytest.raises(ValueError, match="reshuffles"):
-        await backtest_tool(reshuffles=500)
-    with pytest.raises(ValueError, match="Invalid matchup_periods"):
-        await backtest_tool(matchup_periods=["last week"])
-    with pytest.raises(ValueError, match="Invalid basis"):
-        await backtest_tool(bases=["vibes"])
 
 
 def test_the_module_lists_what_it_tests():

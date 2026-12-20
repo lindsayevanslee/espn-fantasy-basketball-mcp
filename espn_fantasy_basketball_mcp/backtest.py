@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from .analysis import blend_season_weight
-from .constants import GAME_LOG_GAMES, SLOT_BENCH, SLOT_IR
+from .constants import GAME_LOG_GAMES, GAME_PLAYED_RATE, SLOT_BENCH, SLOT_IR
 from .models import (
     BacktestBasis,
     BacktestCalibrationBin,
@@ -119,10 +119,15 @@ METHOD = (
     "those days. The lineup is the one that really played, so this tests the per-game "
     "numbers and the games-played assumption, not lineup choices. Win probabilities and 80% "
     "ranges come from the same functions analyze_matchup uses. Every scheduled game is "
-    "counted as played x gamesFactor: ESPN only gives today's injury report, so the "
-    "backtest cannot zero out a player who was listed OUT at the time the way the live tool "
-    "does. Bases marked hindsight use ESPN's projection as it stands today (it returns no "
-    "earlier ones), which already reflects the weeks being tested. allPlay and shuffled matchups reuse the same "
+    "counted as gamesFactor of a game (by default the rate analyze_matchup uses for a "
+    "player who is not ruled out): ESPN only gives today's injury report, so the backtest "
+    "cannot zero out a player who was listed OUT at the time the way the live tool does. "
+    "Bases marked hindsight use ESPN's projection as it stands today, the only one ESPN "
+    "returns. If ESPN revises it in season it has seen the weeks being tested. On 2026-12-20 "
+    "it looked like a preseason projection that had not moved (closer to last season's "
+    "scoring than this season's for 134 of 198 players; 12 players projected for more games "
+    "than their teams had left), so the advantage is probably small, but one day's data "
+    "cannot show that. allPlay and shuffled matchups reuse the same "
     "player-weeks, so they sharpen the estimate less than their counts suggest; "
     "accuracyRange resamples whole weeks and is the honest measure of how sure the numbers "
     "are. ESPN's last-7/15/30 averages are taken to be over days, not games."
@@ -283,7 +288,7 @@ class Actual:
 class Engine:
     """Projections and actuals for sets of player-weeks, with the per-player work cached."""
 
-    def __init__(self, data: BacktestData, games_factor: float = 1.0):
+    def __init__(self, data: BacktestData, games_factor: float = GAME_PLAYED_RATE):
         if not 0.0 < games_factor <= 1.0:
             raise ValueError("games_factor must be above 0 and at most 1")
         self.data = data
@@ -314,6 +319,13 @@ class Engine:
             self._dispersion[key] = dispersion_from_logs(played)
         return self._dispersion[key]
 
+    def factor(self, player_id: int, start: int) -> float:
+        """The share of a scheduled game this player is counted for in a week starting `start`.
+
+        The same for everyone here; a subclass can make it depend on the player (research).
+        """
+        return self.games_factor
+
     def _piece(self, basis: str, week: PlayerWeek, start: int) -> _Piece:
         key = (basis, week.player_id, week.periods, start)
         cached = self._pieces.get(key)
@@ -323,7 +335,8 @@ class Engine:
         scheduled = [p for p in week.periods if p in games]
         played = sum(1 for p in scheduled if games[p] is not None)
         line = self.line(basis, week.player_id, start)
-        counted = len(scheduled) * self.games_factor
+        factor = self.factor(week.player_id, start)
+        counted = len(scheduled) * factor
         totals: Line = {}
         variance: Line = {}
         played_line: Line = {}
@@ -338,7 +351,7 @@ class Engine:
                     per_game,
                     dispersion_ratio(spread, name),
                     counted,
-                    self.games_factor,
+                    factor,
                     line.sample,
                 )
             for category, (made, attempted) in PERCENTAGES.items():
@@ -723,9 +736,10 @@ def run_backtest(
     bases: Sequence[str] | None = None,
     universes: Sequence[str] | None = None,
     matchup_periods: Sequence[int] | None = None,
-    games_factor: float = 1.0,
+    games_factor: float = GAME_PLAYED_RATE,
     reshuffles: int = 10,
     seed: int = 0,
+    engine: Engine | None = None,
 ) -> BacktestReport:
     """Score every basis over every finished matchup period in `data`.
 
@@ -736,10 +750,12 @@ def run_backtest(
         universes: "league", "allPlay", "shuffled" (default: all that have matchups)
         matchup_periods: Limit to these matchup periods (default: every one in data.windows)
         games_factor: Count each scheduled game as this share of a game, played with that
-            probability (1.0 = every starter plays every game, as analyze_matchup assumes
-            for a healthy player)
+            probability. Defaults to GAME_PLAYED_RATE, what analyze_matchup uses for a
+            player who is not ruled out; 1.0 is the tool as it was before that rate existed
         reshuffles: How many times to deal each week's players into hypothetical teams
         seed: Seed for the shuffles and the resampling, so a run can be repeated exactly
+        engine: An Engine (or subclass) built on `data` to use instead of the default one,
+            for testing a different way of counting games; games_factor is then ignored
     """
     chosen = list(bases) if bases is not None else list(BASES)
     for basis in chosen:
@@ -765,7 +781,8 @@ def run_backtest(
             f"No finished matchup period {unknown} in the data; it has {sorted(data.windows)}"
         )
 
-    engine = Engine(data, games_factor)
+    if engine is None:
+        engine = Engine(data, games_factor)
     categories = list(data.categories)
     lower = set(data.lowerWins)
     out: list[BacktestUniverse] = []

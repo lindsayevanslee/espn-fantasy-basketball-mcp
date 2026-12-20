@@ -31,6 +31,9 @@ from espn_fantasy_basketball_mcp.models import (
     TradeSettings,
 )
 
+# Hand arithmetic here is in whole games; tests/test_game_played_rate.py covers the real rate
+pytestmark = pytest.mark.usefixtures("every_game_played")
+
 # Everything here is pinned to UTC: the client computes "now" in MY_TIMEZONE, so the test
 # sets that to UTC too. Using the system-local date would straddle midnight in some zones.
 NOW = datetime.now(timezone.utc)

@@ -10,8 +10,10 @@ Model, per player and counting stat:
 - One game's value has variance `dispersion x per-game mean`. The dispersion (variance / mean)
   comes from the player's own recent game logs, shrunk toward the league-typical value so a
   handful of games cannot produce a wild number. With no usable logs the league value is used.
-- An uncertain game (DOUBTFUL, availability factor 0.5) is a coin flip at that probability,
-  which adds variance on top of the game-to-game noise.
+- No game is certain: a player who is not ruled out plays GAME_PLAYED_RATE of his team's
+  games, a DOUBTFUL one half of that. Each game is a coin flip at that probability, and the
+  flips are partly tied together because missed games come in runs. Both add variance on top
+  of the game-to-game noise.
 - The per-game average is itself an estimate from a limited number of games, so its error
   (variance / games in the sample) is carried through the remaining games.
 
@@ -55,6 +57,11 @@ PRIOR_GAMES = 10.0
 MIN_LOG_GAMES = 5  # fewer logged games than this: league value only
 # The per-game average is never trusted as if it came from fewer games than this
 MIN_SAMPLE_GAMES = 5.0
+# Missed games come in runs: a player who sits one game of a week often sits the next. This
+# is how far the spread in games played sits between each game being its own coin flip (0)
+# and a week being all or nothing (1). Measured from 700 player-weeks of the most-played NBA
+# players (scripts/backtest.py --public, 2026-12-20): 0.28 to 0.35.
+MISSED_GAMES_TOGETHER = 0.3
 CONFIDENCE = 0.80  # ranges are central 80% intervals
 _Z = NormalDist().inv_cdf(0.5 + CONFIDENCE / 2)
 # A counting category is tied when the (whole-number) totals are equal: |lead| < 0.5
@@ -67,9 +74,10 @@ METHOD = (
     "approximation, not a simulation. One game's variance = dispersion x the per-game average, "
     "where dispersion (variance / mean) is taken from the player's recent game logs shrunk "
     f"toward the league-typical value ({PRIOR_GAMES:g} games' weight), or the league value alone "
-    f"with fewer than {MIN_LOG_GAMES} logged games. A DOUBTFUL game is a coin flip, and the "
-    "error in the per-game average itself (variance / games it is based on) is carried "
-    "through. FG% and FT% treat makes given attempts as binomial. The teams are independent. "
+    f"with fewer than {MIN_LOG_GAMES} logged games. Whether a scheduled game is played at all "
+    "is uncertain too (see projectionMethod for the rate), and missed games come in runs, "
+    "which widens the range further; the error in the per-game average itself (variance / "
+    "games it is based on) is carried through. FG% and FT% treat makes given attempts as binomial. The teams are independent. "
     "matchupWinProbability also treats categories as independent, which they are not (points "
     "and made shots move together), so it is somewhat overconfident; injuries not yet "
     "reported, rest days and lineup changes are not modelled at all."
@@ -120,10 +128,10 @@ def total_variance(
 ) -> float:
     """Variance of one player's total over his remaining games.
 
-    `counted` is his expected games (already multiplied by the availability `factor`). With a
-    factor strictly between 0 and 1 the games are coin flips: counted / factor games, each
-    played with probability factor. `sample_games` is how many games the per-game average is
-    based on.
+    `counted` is his expected games (already multiplied by `factor`, the chance he plays
+    each one). With a factor strictly between 0 and 1 the games are uncertain: counted /
+    factor games, each played with probability factor, and partly missed together (see
+    MISSED_GAMES_TOGETHER). `sample_games` is how many games the per-game average is based on.
     """
     if counted <= 0 or per_game <= 0:
         return 0.0
@@ -132,9 +140,12 @@ def total_variance(
     else:
         games, p = counted, 1.0
     game_variance = ratio * per_game
-    noise = games * (p * game_variance + p * (1.0 - p) * per_game**2)
+    played = games * p * game_variance
+    apart = games * p * (1.0 - p) * per_game**2
+    together = p * (1.0 - p) * (games * per_game) ** 2
+    missed = (1.0 - MISSED_GAMES_TOGETHER) * apart + MISSED_GAMES_TOGETHER * together
     average_error = counted**2 * game_variance / max(sample_games, MIN_SAMPLE_GAMES)
-    return noise + average_error
+    return played + missed + average_error
 
 
 @dataclass(frozen=True)

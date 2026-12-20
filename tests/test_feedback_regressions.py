@@ -93,7 +93,7 @@ async def _tool_schemas() -> dict[str, dict]:
 @pytest.mark.asyncio
 async def test_no_tool_accepts_espn_cookies():
     schemas = await _tool_schemas()
-    assert len(schemas) == 28
+    assert len(schemas) == 27
     leaking = {
         name: sorted(set(schema.get("properties", {})) & {"espn_s2", "swid", "SWID"})
         for name, schema in schemas.items()
@@ -494,17 +494,21 @@ async def test_priority_rewards_close_categories_and_ignores_lost_causes(monkeyp
 @pytest.mark.asyncio
 async def test_expected_games_gap_is_itemised_and_method_is_stated(client):
     analysis = await client.analyze_matchup(MY_TEAM, matchup_period=3)
-    assert analysis.yourGamesRemaining == 11 and analysis.yourExpectedGames == 8.0
+    assert analysis.yourGamesRemaining == 11 and analysis.yourExpectedGames == 7.36
     lines = analysis.expectedGamesBreakdown
     assert lines[0].startswith("Jon Collins: 3 scheduled, 0 expected (OUT;")
-    assert lines[-1] == "11 scheduled - 3 discounted = 8 expected"
-    assert analysis.opponentExpectedGamesBreakdown == [], "nobody discounted, nothing to explain"
+    rate = "a player who is not ruled out is counted for 92% of his team's games"
+    assert lines[-2] == f"Everyone else: 8 scheduled, 7.36 expected ({rate})"
+    assert lines[-1] == "11 scheduled - 3.64 discounted = 7.36 expected"
+    [opponent_line] = analysis.opponentExpectedGamesBreakdown
+    assert opponent_line.startswith("Every player: ") and opponent_line.endswith(f"({rate})")
+    assert "then by 0.92" in analysis.projectionMethod
     assert "OUT" in analysis.projectionMethod and "outcomeRange.method" in analysis.projectionMethod
     assert (
         analysis.outcomeRange is not None and "normal approximation" in analysis.outcomeRange.method
     )
     opp = {p.playerName: p for p in analysis.opponentPlayers}
-    assert opp["Solid Wing"].gamesRemaining == 4 and opp["Solid Wing"].expectedGames == 4.0
+    assert opp["Solid Wing"].gamesRemaining == 4 and opp["Solid Wing"].expectedGames == 3.68
     categories = {c.category for c in analysis.categoryProjections}
     shooting = {"fieldGoalsMade", "fieldGoalsAttempted", "freeThrowsMade", "freeThrowsAttempted"}
     assert set(opp["Solid Wing"].projectedPerGame) == categories | shooting, (

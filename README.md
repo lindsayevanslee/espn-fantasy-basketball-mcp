@@ -29,29 +29,28 @@ An MCP (Model Context Protocol) server that provides access to ESPN Fantasy Bask
 #### Matchup Tools
 8. **get_matchups** - Matchups for a matchup period, with category scores by human-readable name. For the week in progress the scores are ESPN's live totals when it sends them (`scoreSource: "live"`); otherwise its end-of-day totals, which exclude today's games (`scoreSource: "final"`, explained in `scoreNote`)
 9. **get_my_current_matchup** - Your current matchup, both rosters with per-game averages, and category scores in one call (`verbose=true` adds season totals). Same `scoreSource` / `scoreNote` as `get_matchups`; under a weekly lock a dropped player still locked into a starting slot stays on the roster, flagged `droppedStillInLineup`, because he scores until the week ends
-10. **analyze_matchup** - Category-by-category projections on a chosen basis (by default a blend of ESPN's projections and season actuals, weighted by how many games the player has; or projections alone, season actuals, or the last 7/15/30 days) applied to both teams, re-run on the alternate basis with the categories where the two disagree flagged, close and near categories, start/sit priorities with season and projected lines side by side (made/attempted shots beside FG% and FT%, and each player's projected totals), and lineup warnings. Every category also carries a range of outcomes (an 80% interval for each team's final value and a win probability, built from each player's game-to-game spread in his recent ESPN game logs) and the matchup gets an estimated win probability, expected category record and most likely records; these come from a normal approximation, not a simulation. It also says whether your league's standings count every category or one result per week (so you know which figure to quote), and for any player listed OUT with a return date inside the week that the projection does not count (ESPN's next-game placeholder, or a date whose note says there is no timetable), what the odds become if he plays. Turnovers are scored lower-wins. Rosters include pending adds (players ESPN lists from the period an add made now takes effect), counted from that day. Current scores are ESPN's live totals when available; if only its end-of-day totals are, today's games are projected rather than dropped and `scoreNote` says so. In a weekly-lock league only starting slots count (bench players are listed separately); a player listed OUT with a reported return date inside the week keeps the games from that date
+10. **analyze_matchup** - Category-by-category projections on a chosen basis (by default a blend of ESPN's projections and season actuals, weighted by how many games the player has; or projections alone, season actuals, or the last 7/15/30 days) applied to both teams, re-run on the alternate basis with the categories where the two disagree flagged, close and near categories, start/sit priorities with season and projected lines side by side (made/attempted shots beside FG% and FT%, and each player's projected totals), and lineup warnings. Every category also carries a range of outcomes (an 80% interval for each team's final value and a win probability, built from each player's game-to-game spread in his recent ESPN game logs) and the matchup gets an estimated win probability, expected category record and most likely records; these come from a normal approximation, not a simulation. It also says whether your league's standings count every category or one result per week (so you know which figure to quote), and for any player listed OUT with a return date inside the week that the projection does not count (ESPN's next-game placeholder, or a date whose note says there is no timetable), what the odds become if he plays. Turnovers are scored lower-wins. Rosters include pending adds (players ESPN lists from the period an add made now takes effect), counted from that day. Current scores are ESPN's live totals when available; if only its end-of-day totals are, today's games are projected rather than dropped and `scoreNote` says so. In a weekly-lock league only starting slots count (bench players are listed separately); a player listed OUT with a reported return date inside the week keeps the games from that date. A scheduled game of a player who is not ruled out counts as 0.92 of a game, because over finished weeks that is the share starters actually played (see Backtesting the Projections)
 11. **review_matchup** - A matchup week after the fact: what each player actually did in the games that counted (from the lineup ESPN has for each day and his box score that day) against what the per-game numbers expected. Per category it gives the actual and expected result and splits a miss into games missed and output in the games played; per player, games scheduled / played / missed, actual and expected totals, and games played on the bench that did not count. ESPN's own matchup score is shown beside the box-score sums and any difference is listed, so the review checks itself. Use it for "why was the projection off"
-12. **backtest_projections** - How accurate have the projections been? Replays every finished matchup week for every team in the league: each player's per-game line is rebuilt from his games before that week (never today's averages), every team is projected from the lineup it really started, and the calls are scored against the box scores. Besides the league's real matchups it scores every pair of teams each week and hypothetical teams dealt at random from the players who were started, so the whole league is the sample, not just your matchups. Per basis (season to date, last 7/15/30 days, last season's average, season pulled toward last season; ESPN's projection and the default blend are shown as hindsight because only today's projection exists) it reports the share of category calls that were right with a range, the difference from the season basis, whether the stated win probabilities came true (calibration, Brier score), how often totals landed inside the 80% range, and how many scheduled games starters really played. Box-score sums are checked against ESPN's own matchup scores. `games_factor` re-runs it counting each scheduled game as less than a full game
-13. **simulate_roster_move** - What if I drop X and add Y, start A and sit B, or C does not play? Re-runs the projection before and after on one basis and returns per-category deltas (with made/attempted for the percentages), the estimated matchup win probability and expected category wins before and after, the same move on the alternate basis as a second opinion, categories that flip, the added players' lines, which slot each added or started player was given, lineup changes that could not be made as asked, simulated absences, and whether the move is legal (checked only when there are adds or drops)
-14. **rank_streamers** - Which free agent helps this matchup most? Swaps each candidate (the most-owned free agents, or the IDs you give) in for the player you would drop, tries him in every slot he could take, re-runs the projection and ranks the candidates by the change in expected category wins (or in matchup win probability, when the league counts one result per week). Each option shows his games left in the period, where he would play, the categories that flip, the same swap on the alternate basis, a warning when ESPN's projection is far from his season actuals, whether he is a free agent or on waivers (`availabilityStatus`, with the time the claim processes; a waiver player's games before then are not counted), and whether the add is legal. Read-only
-15. **optimize_lineup** - Which starting lineup projects best? Evaluates every valid assignment of your players to the starting slots (weekly-lock leagues; locked slots stay put) with the same projection, ranks them by category wins, then ties, then clipped margins, and lists each option's lineup, bench, projected record, estimated win probability and changes from the current lineup. Pass `exclude_ids` for the best lineup without a player you do not expect to play
-16. **can_add_player** - Roster-legality check for an add (and optional drops) against the roster for the period an add made now takes effect (so pending adds count): roster size, position limits by primary position and by eligibility (the verdict's basis is configurable; the current roster is used as evidence of which count ESPN enforces), acquisitions left, and whether each player is a free agent, on waivers, or owned
-17. **get_roster_schedule** - Games this matchup period and next for every player on your roster, using the league's own period-to-date mapping; pass `player_ids` to compare streaming candidates alongside
-18. **get_player_schedule** - Games this matchup period and next for any ESPN player IDs (free agents, trade targets), with the date windows counted
+12. **simulate_roster_move** - What if I drop X and add Y, start A and sit B, or C does not play? Re-runs the projection before and after on one basis and returns per-category deltas (with made/attempted for the percentages), the estimated matchup win probability and expected category wins before and after, the same move on the alternate basis as a second opinion, categories that flip, the added players' lines, which slot each added or started player was given, lineup changes that could not be made as asked, simulated absences, and whether the move is legal (checked only when there are adds or drops)
+13. **rank_streamers** - Which free agent helps this matchup most? Swaps each candidate (the most-owned free agents, or the IDs you give) in for the player you would drop, tries him in every slot he could take, re-runs the projection and ranks the candidates by the change in expected category wins (or in matchup win probability, when the league counts one result per week). Each option shows his games left in the period, where he would play, the categories that flip, the same swap on the alternate basis, a warning when ESPN's projection is far from his season actuals, whether he is a free agent or on waivers (`availabilityStatus`, with the time the claim processes; a waiver player's games before then are not counted), and whether the add is legal. Read-only
+14. **optimize_lineup** - Which starting lineup projects best? Evaluates every valid assignment of your players to the starting slots (weekly-lock leagues; locked slots stay put) with the same projection, ranks them by category wins, then ties, then clipped margins, and lists each option's lineup, bench, projected record, estimated win probability and changes from the current lineup. Pass `exclude_ids` for the best lineup without a player you do not expect to play
+15. **can_add_player** - Roster-legality check for an add (and optional drops) against the roster for the period an add made now takes effect (so pending adds count): roster size, position limits by primary position and by eligibility (the verdict's basis is configurable; the current roster is used as evidence of which count ESPN enforces), acquisitions left, and whether each player is a free agent, on waivers, or owned
+16. **get_roster_schedule** - Games this matchup period and next for every player on your roster, using the league's own period-to-date mapping; pass `player_ids` to compare streaming candidates alongside
+17. **get_player_schedule** - Games this matchup period and next for any ESPN player IDs (free agents, trade targets), with the date windows counted
 
 #### Player Analysis Tools
-19. **search_players** - Find ESPN player IDs by name (last name, partial, accented, or misspelled) and see whether each match is a free agent in your league or who owns them
-20. **get_player_stats** - Stats for one or many players by ESPN player ID (`season`, `projections`, `last_7`, `last_15`, `last_30`)
-21. **compare_players** - Compare players across categories
-22. **analyze_trade_proposal** - Value and category impact of a proposed trade
-23. **get_trending_players** - Players trending up or down in ownership
+18. **search_players** - Find ESPN player IDs by name (last name, partial, accented, or misspelled) and see whether each match is a free agent in your league or who owns them
+19. **get_player_stats** - Stats for one or many players by ESPN player ID (`season`, `projections`, `last_7`, `last_15`, `last_30`)
+20. **compare_players** - Compare players across categories
+21. **analyze_trade_proposal** - Value and category impact of a proposed trade
+22. **get_trending_players** - Players trending up or down in ownership
 
 #### Live Draft Assistant Tools
-24. **get_draft_status** - Get current draft status including all picks and progress
-25. **should_i_bid** - Get recommendation on whether to bid for the current player being nominated
-26. **who_should_i_target_next** - Get recommendation on which player to target/nominate next
-27. **analyze_my_draft_strategy** - Analyze your current draft strategy and spending patterns
-28. **get_available_players** - Get top available players for the draft with auction values
+23. **get_draft_status** - Get current draft status including all picks and progress
+24. **should_i_bid** - Get recommendation on whether to bid for the current player being nominated
+25. **who_should_i_target_next** - Get recommendation on which player to target/nominate next
+26. **analyze_my_draft_strategy** - Analyze your current draft strategy and spending patterns
+27. **get_available_players** - Get top available players for the draft with auction values
 
 A call with an argument a tool does not declare is rejected with the accepted names and the closest match, so a misspelt parameter cannot silently run as if it were omitted. Every tool returns a single JSON object. Tools that list several items wrap them as `{"count": N, "<items>": [...]}` with the list under `teams`, `players`, `matchups`, `games`, `transactions`, or `matches`, because FastMCP would otherwise deliver a bare list as one message per element. Tools that take a `player_id` expect ESPN's numeric ID; use `search_players` to find it from a name. Most tools read `ESPN_LEAGUE_ID`, `ESPN_TEAM_ID` and `ESPN_YEAR` from the environment, so you rarely need to pass them. The ESPN cookies (`ESPN_S2`, `ESPN_SWID`) are read from the environment **only**: no tool accepts them as a parameter, because a parameter value would be written into the conversation transcript. Tools that act on *your* team require a team ID, either as a parameter or via `ESPN_TEAM_ID`, and return a clear error if neither is set.
 
@@ -929,11 +928,13 @@ exits non-zero if any check fails.
 
 ### Backtesting the Projections
 
-`backtest_projections` (the tool) and `scripts/backtest.py` (the same thing from a terminal)
-measure how the matchup projection would have done on weeks that are already played. For
-every finished matchup period, each player's per-game line is rebuilt from his game log up to
-the day before the period, every team is projected from the lineup it really started, and
-the result is compared with the box scores.
+`scripts/backtest.py` is a research harness, not a tool the server exposes: it measures how
+the matchup projection would have done on weeks that are already played, so that a change to
+how `analyze_matchup` builds its per-game lines, counts games or states its odds can be
+checked against what happened before it becomes a default. For every finished matchup
+period, each player's per-game line is rebuilt from his game log up to the day before the
+period, every team is projected from the lineup it really started, and the result is
+compared with the box scores.
 
 ```bash
 uv run python scripts/backtest.py
@@ -948,7 +949,7 @@ uv run python scripts/backtest.py --save my-league.backtest.json
 ```
 
 ```bash
-uv run python scripts/backtest.py --load my-league.backtest.json --games-factor 0.93
+uv run python scripts/backtest.py --load my-league.backtest.json --games-factor 1.0
 ```
 
 The first form uses your league (credentials as for `verify_live.py`) and every team in it:
@@ -968,15 +969,36 @@ How to read it:
   basis on the same calls; a range that excludes 0 is a real difference.
 - **Brier** and the calibration table say whether a stated 80% comes true 80% of the time.
 - **in 80% range** should be about 80%. **actual/projected** below 1 with **per game** near
-  1 means the per-game numbers were right and the miss is games not played; re-run with
-  `--games-factor` set to the played rate to see how much that explains.
+  1 means the per-game numbers were right and the miss is games not played. `--games-factor`
+  is the share of a game each scheduled game counts as: it defaults to the rate the live
+  tool uses (`GAME_PLAYED_RATE`), and `1.0` is the tool as it was before that rate existed.
 - Bases marked `*` use ESPN's projection as it stands today, because ESPN returns only its
-  current one. They had information the tool did not have at the time.
+  current one. If ESPN revises it in season, they had information the tool did not have at
+  the time. On 2026-12-20 it looked like a preseason projection that had not moved (closer
+  to last season's scoring than this season's for 134 of 198 players), so the advantage is
+  probably small, but that cannot be shown from one day's data.
 
 ESPN gives only today's injury report, so unlike the live tool the backtest cannot zero out
 a player who was listed OUT before a week. In league mode the lineup stands in for that (a
 manager rarely starts a player who is out); in `--public` mode the only screen is that a
 player appeared in one of his team's last three games.
+
+What it has changed so far (2026-12-20, `--public`, 300 players, seven finished weeks; your
+own league may differ, which is what the first form is for):
+
+- The default per-game basis stayed. The blend called 71.7% of categories right, against
+  70.1% for season averages; last-7-days was worse (66.5%), last-15 and last-30 no better,
+  and no other weighting of season, last season and ESPN's projection beat the blend by
+  more than the week-to-week noise.
+- The per-game numbers were right (actual / projected per game played: 0.94 to 1.03), but
+  projected totals ran about 10% high because started players played only 89 to 91% of
+  their teams' games. `analyze_matchup` counted every game of a player who was not ruled
+  out, so its 80% ranges held 69% of results and a stated 85% won 78% of the time.
+- Counting a scheduled game as 0.92 of a game, and widening the range for missed games
+  coming in runs, brought the ranges to 81% and the stated 85% to 82%, on early weeks and
+  late weeks alike. That is now what the tools do (`GAME_PLAYED_RATE` in `constants.py`,
+  `MISSED_GAMES_TOGETHER` in `outcomes.py`). It does not change which side is ahead before
+  a week starts; it makes the totals, ranges and probabilities honest.
 
 ### Fixture-Backed Tests and Recording Your League
 

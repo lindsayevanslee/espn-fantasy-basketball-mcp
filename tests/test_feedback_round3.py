@@ -25,6 +25,9 @@ from tests.fixture_espn import use_fixtures
 from tests.test_lineup_feedback import WINDOW, _simulate, _weekly_fixture
 from tests.test_matchup_analysis import CURRENT_PERIOD, _day, _entry, _schedule, _stats
 
+# Hand arithmetic here is in whole games; tests/test_game_played_rate.py covers the real rate
+pytestmark = pytest.mark.usefixtures("every_game_played")
+
 LEAGUE, YEAR, MY_TEAM = 12345, 2027, 8
 
 

@@ -100,9 +100,10 @@ async def test_unstarted_matchup_returns_projections(client):
     # projections come from roster per-game averages x games scheduled Nov 2-8:
     # Ava Guard (BOS, 4 games) + Cason Wallace (OKC, 4 games); Jon Collins is OUT (0 expected)
     # (projection averages are rounded to one decimal: 21.6 and 9.0 points per game)
-    assert cats["points"].yourProjected == pytest.approx(21.6 * 4 + 9.0 * 4)
+    # and a scheduled game counts as GAME_PLAYED_RATE (0.92) of a game
+    assert cats["points"].yourProjected == pytest.approx((21.6 * 4 + 9.0 * 4) * 0.92)
     assert analysis.yourGamesRemaining == 4 + 3 + 4, "scheduled games incl. the OUT player"
-    assert analysis.yourExpectedGames == 8.0, "OUT player and unsigned bench player excluded"
+    assert analysis.yourExpectedGames == 7.36, "8 x 0.92: OUT and unsigned players excluded"
     assert cats["freeThrowPercentage"].yourProjected is not None
     assert analysis.projectedCategoryWins + analysis.projectedCategoryLosses >= 7
 
@@ -790,11 +791,11 @@ async def test_simulate_roster_move_reports_deltas_on_one_basis(client):
         MY_TEAM, drop_ids=[1004], add_ids=[9001], matchup_period=3, basis="projections"
     )
     assert sim.dropped == ["Benched Guy (1004)"] and sim.added == ["Streamer One (9001)"]
-    assert (sim.expectedGamesBefore, sim.expectedGamesAfter) == (8.0, 12.0), "DEN has 4 games"
+    assert (sim.expectedGamesBefore, sim.expectedGamesAfter) == (7.36, 11.04), "DEN has 4 games"
     assert (sim.projectedRecordBefore, sim.projectedRecordAfter) == ("5-4-0", "7-2-0")
     assert sim.categoriesFlipped == ["blocks: loss -> win", "rebounds: loss -> win"]
     points = next(d for d in sim.categoryDeltas if d.category == "points")
-    assert points.delta == pytest.approx(12.9 * 4, abs=0.01), "added player's per-game x games"
+    assert points.delta == pytest.approx(12.9 * 3.68, abs=0.01), "per-game x expected games"
     assert points.closenessBefore == "near" and points.closenessAfter == "clear"
     [added] = sim.addedPlayers
     assert added.playerName == "Streamer One" and added.gamesRemaining == 4
@@ -1123,4 +1124,4 @@ async def test_weekly_lock_changes_every_lineup_message(weekly_lock):
     assert swap.placements == ["Streamer One takes Cason Wallace's SG slot"]
     assert not any("Weekly lineup lock" in line for line in swap.summary)
     [added] = swap.addedPlayers
-    assert added.countsInProjection and added.gamesInProjection == 4.0
+    assert added.countsInProjection and added.gamesInProjection == 3.68

@@ -45,6 +45,9 @@ from tests.test_matchup_analysis import (
     _stats,
 )
 
+# Hand arithmetic here is in whole games; tests/test_game_played_rate.py covers the real rate
+pytestmark = pytest.mark.usefixtures("every_game_played")
+
 LEAGUE, YEAR, MY_TEAM = 12345, 2027, 8
 
 
