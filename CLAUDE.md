@@ -20,6 +20,10 @@ An MCP server (FastMCP, Python 3.10+) exposing ESPN Fantasy Basketball data as t
   from game logs, win probabilities). Pure arithmetic, no network.
 - `espn_fantasy_basketball_mcp/review.py`: a played matchup week rebuilt from daily lineups and
   box scores, against what the per-game numbers expected (`review_matchup`).
+- `espn_fantasy_basketball_mcp/backtest.py`: the projection replayed over finished weeks for
+  every team, using only game logs from before each week, and scored against the box scores
+  (`backtest_projections`, `scripts/backtest.py`). A change to how lines, games or odds are
+  computed should be checked here before it becomes a default.
 - `espn_fantasy_basketball_mcp/models.py`: Pydantic models for everything the tools return.
 - `espn_fantasy_basketball_mcp/http_transport.py`: Streamable HTTP transport and its auth gate,
   used when the server is hosted for claude.ai / the Claude mobile app (`MCP_AUTH_MODE`).

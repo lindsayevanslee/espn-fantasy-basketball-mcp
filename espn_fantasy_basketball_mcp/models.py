@@ -1184,3 +1184,91 @@ class MatchupReview(BaseModel):
     actualRecord: str  # W-L-T from the box scores
     expectedRecord: str
     notes: list[str]
+
+
+# --------------------------------------------------------------------------- backtest
+class BacktestCalibrationBin(BaseModel):
+    """Calls whose favourite was given a win probability in one range."""
+
+    probabilityRange: str  # e.g. "60-70%"
+    calls: int
+    meanProbability: float  # what the model said, on average
+    observed: float  # how often the favourite really won
+
+
+class BacktestCategory(BaseModel):
+    category: str
+    calls: int  # category calls decided (neither projected nor actual tie)
+    correct: int
+    accuracy: float | None = None
+    # Counting categories: sum of actual team totals / sum of projected (1.0 = unbiased;
+    # below 1 the projection ran high). Percentages: mean of actual - projected, in points
+    actualOverProjected: float | None = None
+    meanPercentageError: float | None = None
+    # Counting categories, games actually played only: actual / (per-game line x games played)
+    perGameActualOverLine: float | None = None
+    # Share of team totals that landed inside the projection's 80% range
+    intervalCoverage: float | None = None
+
+
+class BacktestBasis(BaseModel):
+    basis: str
+    description: str
+    # True when the basis uses ESPN's projection as it stands TODAY, which the tool could
+    # not have had at the time: it flatters the basis and is shown for reference only
+    hindsight: bool = False
+    categoryCalls: int
+    categoryCallsCorrect: int
+    categoryAccuracy: float | None = None
+    # 90% range for categoryAccuracy from resampling whole weeks (None with under 2 weeks)
+    accuracyRange: list[float] | None = None
+    # categoryAccuracy minus the "season" basis's on the same calls, with its 90% range
+    accuracyVsSeason: float | None = None
+    accuracyVsSeasonRange: list[float] | None = None
+    actualTies: int  # calls left out because the category really was tied
+    projectedTies: int  # calls left out because the projection had it tied
+    brierScore: float | None = None  # mean (favourite's probability - won)^2; 0.25 = coin flip
+    calibration: list[BacktestCalibrationBin] = []
+    matchups: int
+    matchupWinnersCorrect: int
+    matchupAccuracy: float | None = None
+    matchupBrierScore: float | None = None
+    meanAbsCategoryWinError: float | None = None  # |expected category wins - actual|
+    intervalCoverage: float | None = None  # all categories pooled; the target is 0.80
+    playerWeeks: int  # started player-weeks with at least one scheduled game
+    playerWeeksOnFallback: int  # of those, projected from another basis (no data on this one)
+    playerWeeksWithoutLine: int  # of those, with no numbers at all (projected as zero)
+    categories: list[BacktestCategory] = []
+
+
+class BacktestWeek(BaseModel):
+    matchupPeriod: int
+    window: list[str]
+    matchups: int
+    gamesScheduled: int
+    gamesPlayed: int
+    categoryAccuracy: dict[str, float | None]  # basis -> share of calls right that week
+
+
+class BacktestUniverse(BaseModel):
+    name: str  # "league", "allPlay" or "shuffled"
+    description: str
+    matchups: int
+    teamWeeks: int
+    gamesScheduled: int  # starters' scheduled games
+    gamesPlayed: int
+    gamesPlayedRate: float | None = None
+    bases: list[BacktestBasis] = []
+    weeks: list[BacktestWeek] = []
+
+
+class BacktestReport(BaseModel):
+    season: int
+    source: str  # "league" (real lineups) or "pool" (hypothetical teams, no league)
+    matchupPeriods: list[int]
+    categories: list[str]
+    gamesFactor: float
+    universes: list[BacktestUniverse]
+    reconciliation: str | None = None
+    notes: list[str] = []
+    method: str

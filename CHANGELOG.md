@@ -3,6 +3,23 @@
 ## [Unreleased]
 
 ### Added
+- `backtest_projections` (and `scripts/backtest.py`): how accurate the matchup projection
+  has been, measured on every finished week for every team in the league. Each player's
+  per-game line is rebuilt from his game log up to the day before the week, so nothing from
+  the week itself is used; teams are projected from the lineups they really started and
+  scored against the box scores. The league's real matchups are joined by every pairing of
+  its teams each week and by hypothetical teams dealt at random from the started players.
+  It reports, per basis, the share of category calls that were right (with a range from
+  resampling whole weeks and the difference from the season basis), whether the win
+  probabilities came true, how often totals landed in the 80% range, and how many scheduled
+  games starters played. `scripts/backtest.py --public` runs it with no league and no login
+  on a hypothetical league built from ESPN's public player data, and `--save` / `--load`
+  keep a run's data for repeating offline.
+- `get_season_games` (client): a player's whole season by day, including the games his NBA
+  team played without him and the team he was on for each. Checked against team schedules
+  on 2026-12-20: the entries are exactly his team's games, and season averages rebuilt from
+  them matched ESPN's for 60 of 60 players.
+
 - `review_matchup`: a matchup week after the fact. It rebuilds the week from the lineup ESPN
   has on record for each day and every player's box-score line for that day, and sets it
   beside what the per-game numbers expected for the same lineup: per category (actual and

@@ -153,3 +153,6 @@ docs/
 # Real ESPN responses recorded by scripts/record_fixtures.py. Sanitised, but they still carry
 # your league's names and rosters; keep them local. The committed fixtures are synthetic.
 tests/fixtures/recorded/
+
+# Data saved by scripts/backtest.py --save (your league's lineups and scores)
+*.backtest.json
