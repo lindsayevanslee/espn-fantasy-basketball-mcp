@@ -200,14 +200,18 @@ class ExpectedGames:
         return f" ({self.note})" if self.note else ""
 
 
-def _return_date(entry: RosterEntry) -> date | None:
-    raw = entry.playerPoolEntry.player.injuryReturnDate
+def _parse_day(raw: str | None) -> date | None:
+    """The calendar day at the start of an ISO date or timestamp, or None."""
     if not raw:
         return None
     try:
         return date.fromisoformat(raw[:10])
     except ValueError:
         return None
+
+
+def _return_date(entry: RosterEntry) -> date | None:
+    return _parse_day(entry.playerPoolEntry.player.injuryReturnDate)
 
 
 def expected_games_for(
@@ -228,9 +232,10 @@ def expected_games_for(
       from `playable`; `scheduled` keeps the real count so the discount is visible.
     - Availability discounts as in `player_availability` (OUT = 0, DOUBTFUL = 0.5, ...).
     - A player listed OUT whose ESPN return date is a reported timeline (not the next-game
-      placeholder ESPN uses for day-to-day players) and falls inside the window keeps the
-      games on and after that date. A return date already passed with the status still OUT
-      is treated as stale: nothing counts.
+      placeholder ESPN lists for a player it has not ruled out, and not a date beside a note
+      saying there is no timetable) and falls inside the window keeps the games on and after
+      that date. A return date already passed with the status still OUT is treated as stale:
+      nothing counts.
     - In a weekly-lock league a bench player's games never reach the score, so they are
       playable but not counted; the note says so. The IR slot never counts.
     - assume_return (what-if only) counts an OUT player's games on and after his listed
@@ -263,6 +268,11 @@ def expected_games_for(
             back = sum(1 for d in game_dates if d >= return_date)
             playable = float(back)
             notes.append(f"what-if: assumed to play his {back} game(s) from {return_date}")
+        elif player.injuryReturnDateType == "no_timetable":
+            notes.append(
+                f"ESPN lists {return_date} but its note says there is no timetable for a "
+                "return; no games counted"
+            )
         elif player.injuryReturnDateType == "placeholder":
             notes.append(
                 f"expected return {return_date} is ESPN's next-game placeholder, not an "
@@ -361,8 +371,9 @@ def projection_method(end_date: str, basis: str = DEFAULT_BASIS, weekly_lock: bo
         f"player's scheduled games from now through {end_date} multiplied by an availability "
         "factor: OUT, suspended, in the IR slot or unsigned = 0; DOUBTFUL = 0.5; everything "
         "else = 1. A player listed OUT with a reported return date inside the window keeps the "
-        "games on and after that date (ESPN's next-game placeholder dates for day-to-day "
-        f"players are ignored). {slots}FG% and FT% are projected as made/attempted. A player "
+        "games on and after that date (a date that is only the team's next game, or that "
+        "comes with a note saying there is no timetable, is ignored; returnScenarios shows "
+        f"what changes if he plays). {slots}FG% and FT% are projected as made/attempted. A player "
         "with no numbers on the chosen basis falls back to ESPN's projections (listed in "
         "basisNotes). These are point estimates; the range around them (yourRange, "
         "opponentRange, winProbability on each category, and outcomeRange for the matchup) is "
@@ -1597,10 +1608,11 @@ MAX_RETURN_SCENARIOS = 4
 def with_return_scenarios(analysis: MatchupAnalysis, inputs: MatchupInputs) -> MatchupAnalysis:
     """Add the odds if a player listed OUT plays from his listed return date.
 
-    ESPN's return date for a day-to-day player is often his team's next game (a placeholder),
-    so the projection counts none of his games. For each such player on either team whose
-    return date falls inside the window, the matchup is re-run with those games counted. A
-    player the projection already counts from a reported date changes nothing and is skipped.
+    ESPN's return date is often just his team's next game (a placeholder), or sits beside a
+    note saying there is no timetable, so the projection counts none of his games. For each
+    such player on either team whose return date falls inside the window, the matchup is
+    re-run with those games counted. A player the projection already counts from a reported
+    date changes nothing and is skipped.
     """
     if analysis.outcomeRange is None:
         return analysis
@@ -2433,12 +2445,32 @@ async def rank_streamers(
     stats = {k: dict(v) for k, v in inputs.stats.items()}
     for timeframe, by_id in extra_stats.items():
         stats.setdefault(timeframe, {}).update(by_id)
+
+    # A player on waivers cannot score before his claim processes: games earlier in the
+    # window are left out, the same way a pending add's are
+    waiver_from: dict[int, date] = {}
+    games_before_claim: dict[int, int] = {}
+    first_day = max(inputs.now.date(), _parse_day(inputs.start_date) or inputs.now.date())
+    candidate_dates = remaining_game_dates_by_player(
+        schedule, inputs.now, inputs.matchup_end, unscored_day(inputs)
+    )
+    for e in candidates:
+        pool_entry = e.playerPoolEntry.player
+        processes = _parse_day(pool_entry.waiverProcessDateISO)
+        if pool_entry.availabilityStatus != "WAIVERS" or processes is None:
+            continue
+        if processes > first_day:
+            waiver_from[e.playerId] = processes
+            games_before_claim[e.playerId] = sum(
+                1 for d in candidate_dates.get(e.playerId, []) if d < processes
+            )
     shared = replace(
         inputs,
         your_schedule=schedule,
         stats=stats,
         dispersion={**inputs.dispersion, **extra_dispersion},
         basis_notes=[],
+        effective_from={**inputs.effective_from, **waiver_from},
     )
 
     def value(analysis: MatchupAnalysis) -> tuple[float, float]:
@@ -2489,6 +2521,12 @@ async def rank_streamers(
                 changes[c.category] = round(change, 3)
         wins, p = _expected_wins(after) or 0.0, _win_probability(after) or 0.0
         ownership = player.ownership.percentOwned if player.ownership else None
+        pool_note = player.availabilityNote
+        if player.availabilityStatus == "ONTEAM":
+            pool_note = "On another fantasy team: not available to add"
+        missed = games_before_claim.get(candidate.playerId, 0)
+        if missed:
+            pool_note = f"{pool_note}; {missed} game(s) before the claim processes are not counted"
         option = StreamerOption(
             rank=0,
             playerId=candidate.playerId,
@@ -2497,6 +2535,9 @@ async def rank_streamers(
             position=player.defaultPosition,
             percentOwned=ownership,
             availability=rec.availability,
+            availabilityStatus=player.availabilityStatus,
+            waiverProcessDateISO=player.waiverProcessDateISO,
+            availabilityNote=pool_note,
             gamesThisPeriod=rec.gamesRemaining or 0,
             expectedGames=rec.expectedGames or 0.0,
             gamesInProjection=rec.gamesInProjection or 0.0,
@@ -2538,6 +2579,22 @@ async def rank_streamers(
     if illegal:
         notes.append(
             "Not allowed under the roster rules (see legalityNotes): " + ", ".join(illegal)
+        )
+    on_waivers = [o for o in options if o.availabilityStatus == "WAIVERS"]
+    if on_waivers:
+        notes.append(
+            "On waivers, so the add is a claim that goes by waiver order and is not "
+            "guaranteed (the rest are free agents who can be added now): "
+            + ", ".join(
+                f"{o.playerName} (claims process {o.waiverProcessDateISO or 'at the next run'})"
+                for o in on_waivers
+            )
+        )
+    unknown_pool = [o.playerName for o in options if o.availabilityStatus is None]
+    if unknown_pool:
+        notes.append(
+            "ESPN did not say whether these are free agents or on waivers; check with "
+            "can_add_player: " + ", ".join(unknown_pool)
         )
     if weekly_lock and dropped is not None and dropped.lineupSlotId == SLOT_BENCH:
         notes.append(
@@ -2595,6 +2652,7 @@ async def optimize_lineup(
     matchup_period: int | None = None,
     basis: str = DEFAULT_BASIS,
     top: int = 3,
+    exclude_ids: list[int] | None = None,
 ) -> LineupOptimization:
     """Evaluate every valid starting lineup with the matchup projection and rank them.
 
@@ -2604,6 +2662,11 @@ async def optimize_lineup(
     playable games are never started unless a slot would otherwise be empty, which shrinks
     the search; if the remaining choice still exceeds OPTIMIZER_MAX_LINEUPS, the players with
     the fewest playable games are dropped from consideration and the note says so.
+
+    `exclude_ids` are players the caller does not want started (he knows something ESPN's
+    status does not say). They are never placed in a starting slot, not even to fill an empty
+    one. One whose starting slot ESPN has already locked cannot be benched, so he stays and a
+    note says so.
     """
     inputs = await gather_inputs(client, team_id, matchup_period, basis)
     current = compute_analysis(inputs)
@@ -2614,6 +2677,17 @@ async def optimize_lineup(
     current_lineup, _ = _lineup_map(inputs.your_entries)
     current_starters = _starting_ids(inputs.your_entries)
     notes: list[str] = []
+
+    by_player = {e.playerId: e for e in inputs.your_entries}
+    excluded = list(dict.fromkeys(exclude_ids or []))
+    not_rostered = [pid for pid in excluded if pid not in by_player]
+    if not_rostered:
+        raise ValueError(
+            f"exclude_ids must be players on team {team_id}'s roster; not on it: {not_rostered}"
+        )
+    excluded_names = [
+        f"{by_player[pid].playerPoolEntry.player.fullName} ({pid})" for pid in excluded
+    ]
 
     def option(rank: int, analysis: MatchupAnalysis, entries: list[RosterEntry]) -> LineupOption:
         lineup, bench = _lineup_map(entries)
@@ -2657,6 +2731,11 @@ async def optimize_lineup(
             "Daily lineup lock: every non-IR player counts in the projection, so which players "
             "start does not change it; set the lineup day by day with get_team_roster"
         )
+        if excluded:
+            notes.append(
+                "exclude_ids has no effect in a daily-lock league. To see the matchup without "
+                "a player, use simulate_roster_move with absent_ids"
+            )
         return LineupOptimization(
             teamId=team_id,
             matchupPeriod=inputs.target_period,
@@ -2667,6 +2746,7 @@ async def optimize_lineup(
             currentIsBest=True,
             options=[option(1, current, inputs.your_entries)],
             lineupsEvaluated=1,
+            excludedPlayers=excluded_names,
             scoring=SCORING_RULE,
             notes=notes,
             projectionMethod=current.projectionMethod,
@@ -2717,7 +2797,22 @@ async def optimize_lineup(
         ).playable
         for e in movable
     }
-    candidates = sorted(movable, key=lambda e: -playable[e.playerId])
+    # An excluded player is never a candidate for a starting slot. One ESPN has locked into
+    # a starting slot cannot be moved; one on the bench or IR is already where he was asked
+    excluded_set = set(excluded)
+    stuck = [
+        e
+        for e in fixed
+        if e.playerId in excluded_set and e.lineupSlotId not in (SLOT_BENCH, SLOT_IR)
+    ]
+    excluded_starting = [
+        e
+        for e in movable
+        if e.playerId in excluded_set and e.lineupSlotId not in (SLOT_BENCH, SLOT_IR)
+    ]
+    candidates = sorted(
+        (e for e in movable if e.playerId not in excluded_set), key=lambda e: -playable[e.playerId]
+    )
     with_games = [e for e in candidates if playable[e.playerId] > 0]
     fillers = [e for e in candidates if playable[e.playerId] == 0]
     k = len(free_slots)
@@ -2770,19 +2865,48 @@ async def optimize_lineup(
             continue
         analysis = compute_analysis(replace(inputs, your_entries=entries))
         evaluated.append((_lineup_score(analysis), analysis, entries))
-    if not evaluated:
+    no_assignment = not evaluated
+    if no_assignment:
         notes.append(
             "No valid assignment of players to slots was found; the current lineup is returned"
+            + (
+                ", which still starts "
+                + ", ".join(e.playerPoolEntry.player.fullName for e in excluded_starting)
+                + " (excluded)"
+                if excluded_starting
+                else ""
+            )
         )
         evaluated.append((_lineup_score(current), current, inputs.your_entries))
     evaluated.sort(key=lambda t: -t[0])
     current_score = _lineup_score(current)
     best_score = evaluated[0][0]
     options = [option(i + 1, a, e) for i, (_, a, e) in enumerate(evaluated[: max(1, top)])]
-    if current_score < best_score:
+    # The current lineup is not a candidate when it starts someone the caller excluded
+    current_allowed = no_assignment or not excluded_starting
+    if excluded_starting and not no_assignment:
+        notes.append(
+            "The current lineup starts "
+            + ", ".join(e.playerPoolEntry.player.fullName for e in excluded_starting)
+            + f", excluded by exclude_ids. It projects {_record(current)} (score "
+            f"{current_score:.3f}); the best lineup without "
+            f"{'him' if len(excluded_starting) == 1 else 'them'} projects "
+            f"{options[0].projectedRecord} (score {best_score:.3f})"
+        )
+    elif current_score < best_score:
         notes.append(
             f"Current lineup projects {_record(current)} (score {current_score:.3f}); the best "
             f"found projects {options[0].projectedRecord} (score {best_score:.3f})"
+        )
+    if excluded:
+        notes.append("Excluded from starting slots (exclude_ids): " + ", ".join(excluded_names))
+    if stuck:
+        notes.append(
+            "Excluded but locked into a starting slot for this period, so he stays: "
+            + ", ".join(
+                f"{e.playerPoolEntry.player.fullName} ({_slot_label(e.lineupSlotId)})"
+                for e in stuck
+            )
         )
     if fixed_names:
         notes.append("Locked for this period and not moved: " + ", ".join(fixed_names))
@@ -2791,6 +2915,10 @@ async def optimize_lineup(
             "Never started unless a slot would be empty (no playable games): "
             + ", ".join(e.playerPoolEntry.player.fullName for e in fillers)
         )
+    if any(len(o.lineup) < len(starting_slots) for o in options):
+        notes.append(
+            "Not enough eligible players to fill every starting slot; the empty slots score nothing"
+        )
     return LineupOptimization(
         teamId=team_id,
         matchupPeriod=inputs.target_period,
@@ -2798,10 +2926,11 @@ async def optimize_lineup(
         lineupLockRule=lock_rule,
         currentProjectedRecord=_record(current),
         currentLineup=current_lineup,
-        currentIsBest=current_score >= best_score,
+        currentIsBest=current_allowed and current_score >= best_score,
         options=options,
         lineupsEvaluated=len(evaluated),
         fixedPlayers=fixed_names,
+        excludedPlayers=excluded_names,
         scoring=SCORING_RULE,
         searchNote=search_note,
         notes=notes,

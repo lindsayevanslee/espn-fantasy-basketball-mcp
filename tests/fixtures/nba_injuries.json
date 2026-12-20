@@ -36,7 +36,7 @@
       "description": "manual"
      },
      "type": {
-      "id": "1",
+      "id": "4",
       "name": "INJURY_STATUS_OUT",
       "description": "out",
       "abbreviation": "O"
@@ -44,7 +44,7 @@
      "details": {
       "fantasyStatus": {
        "description": "OUT",
-       "abbreviation": "O"
+       "abbreviation": "OUT"
       },
       "type": "Knee",
       "location": "Leg",
@@ -86,15 +86,15 @@
       "description": "manual"
      },
      "type": {
-      "id": "1",
-      "name": "INJURY_STATUS_DAY_TO_DAY",
+      "id": "6",
+      "name": "INJURY_STATUS_DAYTODAY",
       "description": "day-to-day",
-      "abbreviation": "D"
+      "abbreviation": "DD"
      },
      "details": {
       "fantasyStatus": {
-       "description": "DAY-TO-DAY",
-       "abbreviation": "D"
+       "description": "GTD",
+       "abbreviation": "GTD"
       },
       "type": "Ankle",
       "location": "Leg",
@@ -126,15 +126,15 @@
       "description": "manual"
      },
      "type": {
-      "id": "1",
-      "name": "INJURY_STATUS_DAY_TO_DAY",
+      "id": "6",
+      "name": "INJURY_STATUS_DAYTODAY",
       "description": "day-to-day",
-      "abbreviation": "D"
+      "abbreviation": "DD"
      },
      "details": {
       "fantasyStatus": {
-       "description": "DAY-TO-DAY",
-       "abbreviation": "D"
+       "description": "GTD",
+       "abbreviation": "GTD"
       },
       "type": "Back",
       "location": "Leg",

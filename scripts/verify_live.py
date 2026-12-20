@@ -673,6 +673,8 @@ async def main() -> int:
         )
         foreign: list[str] = []
         conflicts: list[str] = []
+        no_timetable: list[str] = []
+        return_types: dict[str, int] = {}
         notes: list[str] = []
         for t in teams:
             r = await client.get_team_roster(t.id)
@@ -691,11 +693,22 @@ async def main() -> int:
                     and not p.injuryStatusNote
                 ):
                     conflicts.append(f"{p.fullName}: OUT but {p.injuryDetails!r}")
+                if p.injuryReturnDate:
+                    kind = p.injuryReturnDateType or "none"
+                    return_types[kind] = return_types.get(kind, 0) + 1
+                    if ("timetable" in details or "indefinitely" in details) and kind == "reported":
+                        no_timetable.append(f"{p.fullName}: {p.injuryDetails!r}")
         report.check(not foreign, "No roster entry belongs to another team", "; ".join(foreign))
         report.check(
             not conflicts,
             "Every OUT status contradicted by the injury report carries injuryStatusNote",
             "; ".join(conflicts),
+        )
+        # A note saying there is no timetable must not make the listed date a real return
+        report.check(
+            not no_timetable,
+            "No return date is called 'reported' beside a note with no timetable",
+            "; ".join(no_timetable) or f"return date types on rosters: {return_types}",
         )
         import re as _re
 
@@ -720,6 +733,47 @@ async def main() -> int:
         report.check(not leaking, "No tool schema accepts the ESPN cookies", "; ".join(leaking))
     except Exception as exc:  # noqa: BLE001
         report.error("Data invariants", exc)
+        traceback.print_exc()
+
+    # ------------------------------------------------------------------ lineup and streamers
+    section("optimize_lineup exclusions and rank_streamers pool status")
+    try:
+        period = settings.status.currentMatchupPeriod + 1
+        report.info("this makes many requests; allow 30-90 seconds")
+        ranking = await client.rank_streamers(team_id, matchup_period=period, pool_size=10, top=10)
+        unlabelled = [o.playerName for o in ranking.options if o.availabilityStatus is None]
+        report.check(
+            bool(ranking.options) and not unlabelled,
+            "Every streamer option says FREEAGENT or WAIVERS",
+            "; ".join(unlabelled)
+            or ", ".join(f"{o.playerName}={o.availabilityStatus}" for o in ranking.options),
+        )
+        lineup = await client.optimize_lineup(team_id, period, top=1)
+        starters = set(lineup.options[0].lineup.values()) if lineup.options else set()
+        roster = await client.get_team_roster(team_id)
+        target = next(
+            (e for e in roster.entries if e.playerPoolEntry.player.fullName in starters), None
+        )
+        if target is None or len(lineup.lineupLockRule or "") == 0:
+            report.skip("optimize_lineup exclusion", "no starter to exclude")
+        else:
+            name = target.playerPoolEntry.player.fullName
+            without = await client.optimize_lineup(
+                team_id, period, top=3, exclude_ids=[target.playerId]
+            )
+            started = [o.rank for o in without.options if name in o.lineup.values()]
+            daily = any(n.startswith("exclude_ids has no effect") for n in without.notes)
+            report.check(
+                daily or not started,
+                f"optimize_lineup never starts an excluded player ({name})",
+                "daily-lock league: exclusion does not apply"
+                if daily
+                else f"started in option(s) {started}"
+                if started
+                else f"best without him: {without.options[0].projectedRecord}",
+            )
+    except Exception as exc:  # noqa: BLE001
+        report.error("Lineup and streamers", exc)
         traceback.print_exc()
 
     report.summary()

@@ -99,6 +99,29 @@ def _record(results: list[str]) -> str:
     return f"{results.count('win')}-{results.count('loss')}-{results.count('tie')}"
 
 
+TEAM_CHANGE_NOTE = (
+    "Played on days his current NBA team had no game, so he was on another team for part of "
+    "this stretch. Up to his last game for that team only the games he played count as "
+    "scheduled; any he missed for it cannot be seen."
+)
+
+
+def _scheduled_periods(played: list[int], on_schedule: set[int], elsewhere: list[int]) -> set[int]:
+    """The days a starter was scheduled to play.
+
+    `on_schedule` are his starting days on which his current NBA team played, `played` the
+    starting days he has a box score for, `elsewhere` every day (in the window or after it) he
+    played although that team had no game: games for another team, before a trade. The
+    current team's schedule says nothing about him until his last such game, so before it
+    only the games he played count. Counting both, as this did, gave a traded player up to
+    seven "scheduled" games in a week and charged the difference as games missed.
+    """
+    if not elsewhere:
+        return on_schedule | set(played)
+    joined_after = max(elsewhere)
+    return set(played) | {p for p in on_schedule if p > joined_after}
+
+
 def _review_team(
     team: TeamDays,
     period_dates: dict[int, date],
@@ -106,8 +129,20 @@ def _review_team(
     game_dates: dict[int, set[date]],
     lines: dict[int, PlayerStats | None],
     side: MatchupTeam | None,
+    schedule_through: date | None = None,
 ) -> tuple[ReviewTeam, dict[str, float], dict[str, float]]:
-    """One side's review, plus its games effect and performance effect per summed stat."""
+    """One side's review, plus its games effect and performance effect per summed stat.
+
+    `game_dates` is each player's CURRENT NBA team's schedule, known through
+    `schedule_through` (the end of the window when not given). A game he played on a day that
+    team had none was played for another team, before a trade; see `_scheduled_periods`.
+    """
+    first_period = min(period_dates)
+    judged_through = schedule_through or max(period_dates.values())
+
+    def day_of(period: int) -> date:
+        return period_dates[first_period] + timedelta(days=period - first_period)
+
     order: list[int] = []
     names: dict[int, str] = {}
     slots: dict[int, Counter[str]] = {}
@@ -138,11 +173,19 @@ def _review_team(
         per_game = _per_game(lines.get(pid))
         start_days = started.get(pid, [])
         played = [p for p in start_days if p in player_logs]
-        # A game he played is a game he was scheduled for, whatever the schedule lookup says
-        # (a traded player's old team is not on it)
+        team_days = game_dates.get(pid, set())
+        # Games played, from the window on, on days his current NBA team had no game
+        elsewhere = [
+            p
+            for p in player_logs
+            if p >= first_period and day_of(p) <= judged_through and day_of(p) not in team_days
+        ]
         scheduled = len(
-            {p for p in start_days if period_dates[p] in game_dates.get(pid, set())} | set(played)
+            _scheduled_periods(
+                played, {p for p in start_days if period_dates[p] in team_days}, elsewhere
+            )
         )
+        changed_teams = bool(elsewhere and team_days)
         actual: dict[str, float] = {}
         for period in played:
             _add(actual, player_logs[period])
@@ -181,6 +224,7 @@ def _review_team(
                 benchGamesPlayed=len(bench_played) or None,
                 benchActual=_rounded(bench_actual) if bench_played else None,
                 droppedStillInLineup=True if pid in dropped else None,
+                scheduleNote=TEAM_CHANGE_NOTE if changed_teams else None,
             )
         )
 
@@ -226,6 +270,7 @@ def build_review(
     lower_wins: set[str],
     your_side: MatchupTeam | None = None,
     their_side: MatchupTeam | None = None,
+    schedule_through: date | None = None,
 ) -> MatchupReview:
     """Actual against expected for both teams of one matchup period.
 
@@ -237,17 +282,19 @@ def build_review(
         basis: Name of the per-game basis ``lines`` are on
         yours / theirs: Each team's lineup by day
         logs: playerId -> {scoring period -> box-score line}
-        game_dates: playerId -> days his NBA team played inside the window
+        game_dates: playerId -> days his current NBA team played, from the window's first
+            day through schedule_through
+        schedule_through: The last day game_dates covers (default: the last day reviewed)
         lines: playerId -> per-game line on the basis (None when ESPN has none)
         categories: The league's scoring categories, in display order
         lower_wins: Categories where the lower total wins (turnovers)
         your_side / their_side: ESPN's matchup score for each team, to reconcile against
     """
     you, your_games, your_perf = _review_team(
-        yours, period_dates, logs, game_dates, lines, your_side
+        yours, period_dates, logs, game_dates, lines, your_side, schedule_through
     )
     opp, opp_games, opp_perf = _review_team(
-        theirs, period_dates, logs, game_dates, lines, their_side
+        theirs, period_dates, logs, game_dates, lines, their_side, schedule_through
     )
 
     rows: list[ReviewCategory] = []
@@ -299,7 +346,9 @@ def build_review(
             "include the reviewed games, which makes misses look smaller than they were at the "
             "time. unreconciled is ESPN's matchup score minus these box-score sums; anything "
             "there means a stat correction, a day ESPN has not scored yet, or a lineup this "
-            "review could not see."
+            "review could not see. Scheduled games come from each player's current NBA team; "
+            "one who changed teams carries a scheduleNote, and games he missed for his "
+            "earlier team are not counted."
         ),
         yourTeam=you,
         opponentTeam=opp,
@@ -330,6 +379,12 @@ def _notes(
     else:
         notes.append("Every category went the way the per-game numbers expected.")
     for label, team in (("Your", you), ("The opponent's", opp)):
+        moved = [p.playerName for p in team.players if p.scheduleNote]
+        if moved:
+            notes.append(
+                f"{label} players who changed NBA teams (their scheduled games before the "
+                "change are only the ones they played): " + ", ".join(moved)
+            )
         missed = [p for p in team.players if p.gamesMissed > 0]
         if missed:
             notes.append(
@@ -447,6 +502,7 @@ async def review_matchup(
     theirs = TeamDays(opponent_id, their_side.teamName, {p: other for p, _, other in days})
 
     player_ids = sorted({e.playerId for _, mine, other in days for e in (*mine, *other)})
+    schedule_through = max(end, latest_day)
     game_dates: dict[int, set[date]] = {pid: set() for pid in player_ids}
     logs: dict[int, dict[int, dict[str, float]]] = {}
     stats: dict[str, dict[int, PlayerStats]] = {}
@@ -454,9 +510,11 @@ async def review_matchup(
         back = latest_period - min(period_dates) + 3
 
         async def schedules() -> None:
+            # Through the latest scored day, not just the window: a game played later on a
+            # day his current team had none shows he had not joined it yet
             for i in range(0, len(player_ids), 50):
                 summary = await client.get_players_schedule_summary(
-                    player_ids[i : i + 50], start.isoformat(), end.isoformat(), target
+                    player_ids[i : i + 50], start.isoformat(), schedule_through.isoformat()
                 )
                 for ps in summary.playerSchedules:
                     for game in ps.games:
@@ -464,7 +522,7 @@ async def review_matchup(
                             played_on = date.fromisoformat(game.date)
                         except ValueError:
                             continue
-                        if start <= played_on <= end:
+                        if start <= played_on <= schedule_through:
                             game_dates.setdefault(ps.playerId, set()).add(played_on)
 
         logs, stats, _ = await asyncio.gather(
@@ -501,4 +559,5 @@ async def review_matchup(
         lower_wins=lower_wins,
         your_side=your_side,
         their_side=their_side,
+        schedule_through=schedule_through,
     )

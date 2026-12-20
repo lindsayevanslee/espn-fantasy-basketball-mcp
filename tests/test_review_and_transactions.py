@@ -195,6 +195,66 @@ async def test_review_arithmetic_starters_bench_and_missed_games(client):
     assert "do not add up to ESPN's final matchup score" in " | ".join(off.notes)
 
 
+def _traded_review(client_roster, played: dict[int, int], through: date | None = None):
+    """A starter (1001) in the lineup on days 7, 8 and 9 whose current NBA team plays on days
+    7 and 9. `played` maps the scoring periods he has a box score for to his points."""
+    d1 = date(2026, 10, 26)
+    days = {7: d1, 8: date(2026, 10, 27), 9: date(2026, 10, 28)}
+    return build_review(
+        matchup_period=2,
+        window=(d1, date(2026, 11, 1)),
+        period_dates=days,
+        complete=True,
+        basis="season",
+        yours=TeamDays(8, "Us", {p: [client_roster] for p in days}),
+        theirs=TeamDays(3, "Them", {p: [] for p in days}),
+        logs={1001: {p: {"points": pts} for p, pts in played.items()}},
+        game_dates={1001: {days[7], days[9]}},
+        lines={1001: line(1001, points=10.0)},
+        categories=["points"],
+        lower_wins=set(),
+        schedule_through=through,
+    ).yourTeam
+
+
+@pytest.mark.asyncio
+async def test_a_traded_players_old_games_are_not_added_to_his_new_teams_schedule(client):
+    """Live, 2026-12-20: a player traded after the reviewed week showed 7 scheduled games in
+    7 days (his new team's 4 plus the 3 he played for his old one) and 4 "missed"."""
+    starter = (await client.get_team_roster(MY_TEAM)).entries[0]
+    assert starter.playerId == 1001
+
+    # not traded: his team played days 7 and 9 and he sat out day 9
+    usual = _traded_review(starter, {7: 20})
+    [p] = usual.players
+    assert (p.gamesScheduled, p.gamesPlayed, p.gamesMissed) == (2, 1, 1)
+    assert p.scheduleNote is None
+
+    # he played day 8, when his current team had no game: he was on another team that day.
+    # Day 7 (current team's game, before the trade) is not a game he missed
+    traded = _traded_review(starter, {8: 20})
+    [p] = traded.players
+    assert (p.gamesScheduled, p.gamesPlayed, p.gamesMissed) == (2, 1, 1), (
+        "day 8 played, day 9 with his new team missed; day 7 was never his to play"
+    )
+    assert p.scheduleNote and "another team" in p.scheduleNote
+    assert traded.expected["points"] == 20.0, "2 scheduled games x 10, not 3"
+
+    # traded and played for the new team on day 9
+    both = _traded_review(starter, {8: 20, 9: 12})
+    [p] = both.players
+    assert (p.gamesScheduled, p.gamesPlayed, p.gamesMissed) == (2, 2, 0)
+
+    # still with the old team after the window (he plays on day 11, an off day for the
+    # current team): none of the current team's games in the window were his
+    later = _traded_review(starter, {8: 20, 11: 9}, through=date(2026, 10, 31))
+    [p] = later.players
+    assert (p.gamesScheduled, p.gamesPlayed, p.gamesMissed) == (1, 1, 0)
+    # without schedule knowledge past the window the same log proves nothing
+    unseen = _traded_review(starter, {8: 20, 11: 9})
+    assert unseen.players[0].gamesScheduled == 2
+
+
 def test_category_value_handles_empty_percentages():
     assert (
         category_value("freeThrowPercentage", {"freeThrowsMade": 0, "freeThrowsAttempted": 0})
